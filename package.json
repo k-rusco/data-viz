@@ -1,26 +1,11 @@
 {
-  "name": "swiss-glacio",
+  "name": "swiss-glaciers-3d",
+  "version": "1.0.0",
   "private": true,
-  "version": "0.1.0",
-  "type": "module",
+  "description": "Ghosts of Ice \u2014 Swiss glacier retreat 1850\u20132023 on 3D terrain (GLAMOS + swisstopo)",
   "scripts": {
-    "data": "node scripts/build-data.mjs",
-    "dev": "vite",
-    "build": "tsc --noEmit && vite build",
-    "preview": "vite preview"
-  },
-  "dependencies": {
-    "@fontsource/inter": "^5.2.8",
-    "react": "^19.0.0",
-    "react-dom": "^19.0.0",
-    "three": "^0.170.0"
-  },
-  "devDependencies": {
-    "@types/react": "^19.0.2",
-    "@types/react-dom": "^19.0.2",
-    "@types/three": "^0.170.0",
-    "@vitejs/plugin-react": "^4.3.4",
-    "typescript": "~5.7.2",
-    "vite": "^6.0.6"
+    "start": "python3 -m http.server 5173",
+    "serve": "python3 -m http.server 5173",
+    "build:data": ".venv/bin/python -I scripts/build_data.py"
   }
 }
