@@ -46,7 +46,7 @@
     <nav class="controls" aria-label="Map controls">
       <button type="button" id="tour" class="primary">▶ Tour</button>
       <div class="chips" role="group" aria-label="Layers">
-        <button type="button" class="chip on" data-layer="ice"><i class="sw sw-ice"></i>Ice today</button>
+        <button type="button" class="chip on" data-layer="ice"><i class="sw sw-ice"></i>Ice present</button>
         <button type="button" class="chip on" data-layer="scars"><i class="sw sw-scar"></i>Uncovered land</button>
         <button type="button" class="chip on" data-layer="retreat"><i class="sw sw-trail"></i>Retreat</button>
         <button type="button" class="chip" data-layer="thinning"><i class="sw sw-wall"></i>Mass loss</button>
@@ -60,7 +60,7 @@
       <dl id="infoBody"></dl>
     </div>
 
-    <!-- Timeline rail: mass-balance mountain + epoch legend -->
+    <!-- Timeline rail: mass-balance mountain + epoch bands -->
     <footer class="rail" id="rail">
       <button type="button" id="play" class="play" aria-label="Play 1850 to 2023">
         <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path id="playIcon" d="M7 4 L20 12 L7 20 Z" fill="currentColor"/></svg>
@@ -71,11 +71,6 @@
         <div class="ticks" id="ticks"></div>
         <div class="cursor" id="cursor"><span id="cursorLabel">2023</span></div>
         <div class="tip hidden" id="tip"></div>
-      </div>
-      <div class="rail-legend">
-        <span><i class="stripe-key neg"></i>mass loss</span>
-        <span><i class="stripe-key pos"></i>gain</span>
-        <span class="muted">mountain: annual mass balance, mean of GLAMOS-monitored glaciers · bands: when the land lost its ice</span>
       </div>
     </footer>
 

@@ -244,16 +244,27 @@ export class Timeline {
     const ys = this.epochYears;
     const y = Math.min(Math.max(year, ys[0]), ys[ys.length - 1]);
     const eras = [];
-    const ghosts = new Array(ys.length - 1).fill(0);
     for (let i = 0; i < ys.length - 1; i++) {
       eras.push(ease(clamp01((y - ys[i]) / (ys[i + 1] - ys[i]))));
-      if (y >= ys[i] && y <= ys[i + 1]) {
-        const f = ease(clamp01((y - ys[i]) / (ys[i + 1] - ys[i])));
-        ghosts[i] = Math.max(ghosts[i], 1 - f);
-        if (i + 1 < ghosts.length) ghosts[i + 1] = Math.max(ghosts[i + 1], f);
+    }
+    // Ice present: cross-fade between the bracketing inventories so extent
+    // tracks national surface area (GLAMOS SGI) as the cursor moves.
+    const ice = new Array(ys.length).fill(0);
+    if (y <= ys[0]) {
+      ice[0] = 1;
+    } else if (y >= ys[ys.length - 1]) {
+      ice[ice.length - 1] = 1;
+    } else {
+      for (let i = 0; i < ys.length - 1; i++) {
+        if (y <= ys[i + 1]) {
+          const f = ease(clamp01((y - ys[i]) / (ys[i + 1] - ys[i])));
+          ice[i] = 1 - f;
+          ice[i + 1] = f;
+          break;
+        }
       }
     }
-    return { eras, ghosts };
+    return { eras, ice };
   }
 
   set(year) {

@@ -1,6 +1,6 @@
 /* global Cesium */
-// Today's ice (SGI2023) as ground polygons with a live, shimmering ice shader.
-// Tiny glaciers stay on the draped imagery layer; only larger ones get entity shaders.
+// Ice present near 2023 (SGI2023) as ground polygons with a live shimmer shader.
+// Earlier years use draped inventory imagery; tiny glaciers stay on that underlay.
 
 const ICE_SHADER = /* glsl */ `
 uniform vec4 surface;

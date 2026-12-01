@@ -210,21 +210,6 @@ class CanvasPolygonProvider {
 // Land uncovered in each interval: one hue (ember), dark → bright, newest brightest.
 export const ERA_COLORS = ["#6e2a1c", "#9c3b22", "#c8542a", "#e9793a", "#ffb067"];
 
-/** Static 2023 ice as a cheap draped imagery layer (shown until / behind entity ice). */
-export function addIceImagery(viewer, iceSet) {
-  const layer = viewer.imageryLayers.addImageryProvider(
-    new CanvasPolygonProvider({
-      paint: [iceSet],
-      erase: [],
-      fill: iceFillPattern(),
-      stroke: "rgba(210, 240, 255, 0.55)",
-      strokeWidth: 0.9,
-    })
-  );
-  layer.alpha = 0.88;
-  return layer;
-}
-
 /**
  * Build inventory-driven imagery layers (uncovered-land eras + 1850 limit contour).
  * @param epochs Map year -> PolygonSet (must include 2023)
@@ -261,4 +246,30 @@ export function addRetreatLayers(viewer, epochs) {
   limit.alpha = 0.8;
 
   return { years, eras, limit };
+}
+
+/**
+ * Ice present at each inventory year — draped above uncovered land so early years
+ * cover the scars, then shrink/expand with the timeline as surface area changes.
+ * @param epochs Map year -> PolygonSet
+ */
+export function addIcePresentLayers(viewer, epochs) {
+  const years = [...epochs.keys()].sort((a, b) => a - b);
+  const fill = iceFillPattern();
+  const ice = [];
+  for (const y of years) {
+    const layer = viewer.imageryLayers.addImageryProvider(
+      new CanvasPolygonProvider({
+        paint: [epochs.get(y)],
+        erase: [],
+        fill,
+        stroke: "rgba(210, 240, 255, 0.55)",
+        strokeWidth: 0.9,
+      })
+    );
+    layer.alpha = 0;
+    layer.show = false;
+    ice.push({ year: y, layer });
+  }
+  return { years, layers: ice };
 }

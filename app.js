@@ -1,5 +1,5 @@
 /* global Cesium */
-import { PolygonSet, SWISS_RECT_DEG, addRetreatLayers, addIceImagery } from "./src/raster.js";
+import { PolygonSet, SWISS_RECT_DEG, addRetreatLayers, addIcePresentLayers } from "./src/raster.js";
 import { loadIce, useFallbackIce } from "./src/ice.js";
 import { addRetreat } from "./src/retreat.js";
 import { createThinning } from "./src/thinning.js";
@@ -10,6 +10,8 @@ import { installGlacierNames } from "./src/names.js";
 
 const EPOCH_YEARS = [1850, 1931, 1973, 2010, 2016, 2023];
 const ERA_MAX_ALPHA = 0.82;
+const ICE_MAX_ALPHA = 0.88;
+const ICE_UNDER_ENTITY = 0.4;
 
 const canDecompress = typeof DecompressionStream === "function";
 
@@ -191,17 +193,25 @@ async function main() {
   setView(viewer, "overview");
   render.kick();
 
-  setStatus("Loading today's ice…");
-  // Critical path: stats + 2023 only. Older inventories (uncovered land) load last.
-  const [stats, ice2023] = await Promise.all([
+  setStatus("Loading glacier inventories…");
+  // Critical path: stats + all epochs (needed for the scar intro). Ice geojson is deferred.
+  const [stats, ...epochRaw] = await Promise.all([
     fetchJson("./public/data/stats.json"),
-    fetchJson("./public/data/epochs/sgi2023.json"),
+    ...EPOCH_YEARS.map((y) => fetchJson(`./public/data/epochs/sgi${y}.json`)),
   ]);
 
+  setStatus("Indexing glacier outlines…");
+  const epochs = new Map();
+  for (let i = 0; i < EPOCH_YEARS.length; i++) {
+    epochs.set(EPOCH_YEARS[i], new PolygonSet(epochRaw[i]));
+    // Yield every other inventory so the loading spinner keeps ticking
+    if (i % 2 === 1) await new Promise((r) => requestAnimationFrame(r));
+  }
+
   setStatus("Painting the Alps…");
-  const epochs = new Map([[2023, new PolygonSet(ice2023)]]);
-  const iceImagery = addIceImagery(viewer, epochs.get(2023));
-  let retreatLayers = null; // filled after secondary layers
+  // Scars first, then ice present on top so early years cover uncovered land
+  const retreatLayers = addRetreatLayers(viewer, epochs);
+  const icePresent = addIcePresentLayers(viewer, epochs);
   render.kick();
 
   let retreat = null;
@@ -248,13 +258,21 @@ async function main() {
   let weights = null;
 
   function applyWeights() {
-    if (!weights || !retreatLayers) return;
+    if (!weights) return;
     const setA = (layer, a) => {
       layer.alpha = a;
       layer.show = a > 0.004;
     };
     retreatLayers.eras.forEach((e, i) => setA(e.layer, on.scars ? weights.eras[i] * ERA_MAX_ALPHA : 0));
     setA(retreatLayers.limit, on.scars ? 0.8 : 0);
+
+    const last = weights.ice.length - 1;
+    const nearToday = weights.ice[last] > 0.2;
+    if (ice) ice.show = on.ice && nearToday;
+    icePresent.layers.forEach((e, i) => {
+      const maxA = i === last && ice?.show ? ICE_UNDER_ENTITY : ICE_MAX_ALPHA;
+      setA(e.layer, on.ice ? weights.ice[i] * maxA : 0);
+    });
     render.kick();
   }
 
@@ -267,9 +285,7 @@ async function main() {
     document.querySelector(`.chip[data-layer="${key}"]`)?.classList.toggle("on", value);
     switch (key) {
       case "ice":
-        if (ice) ice.show = value;
-        iceImagery.show = value;
-        iceImagery.alpha = ice ? 0.35 : 0.88;
+        applyWeights();
         break;
       case "retreat":
         if (retreat) retreat.ds.show = value;
@@ -338,12 +354,15 @@ async function main() {
     if (e.key === "Escape" && story.active) story.exit();
   });
 
-  // ---------- reveal as soon as today's ice is draped ----------
-  timeline.set(2023);
+  // ---------- reveal as soon as draped layers exist ----------
+  timeline.set(1850);
   syncAnimation();
   document.getElementById("loading").classList.add("done");
+  setTimeout(() => {
+    if (timeline.year === 1850 && !story.active) timeline.play(1850, 2023, 14);
+  }, 1800);
 
-  // ---------- background: interactive ice / trails / labels first; uncovered land last ----------
+  // ---------- background: interactive ice, retreat trails, labels, thinning meta ----------
   (async () => {
     try {
       const [termini, thinGeo, labels, places, iceGeo] = await Promise.all([
@@ -356,10 +375,7 @@ async function main() {
       const iceDs = await loadIce(viewer, { data: iceGeo });
 
       ice = iceDs;
-      ice.show = on.ice;
-      // Keep a faint draped underlay so tiny glaciers (filtered from entities) stay visible
-      iceImagery.alpha = on.ice ? 0.4 : 0;
-      iceImagery.show = on.ice;
+      applyWeights();
 
       retreat = addRetreat(viewer, termini, stats, EPOCH_YEARS);
       retreat.ds.show = on.retreat;
@@ -387,33 +403,6 @@ async function main() {
       render.kick();
     } catch (err) {
       console.warn("[glaciers] secondary layers failed", err);
-    }
-
-    // Uncovered land (older inventories) — last, so first paint stays light
-    try {
-      const olderYears = EPOCH_YEARS.filter((y) => y !== 2023);
-      const olderRaw = await Promise.all(
-        olderYears.map((y) => fetchJson(`./public/data/epochs/sgi${y}.json`))
-      );
-      for (let i = 0; i < olderYears.length; i++) {
-        epochs.set(olderYears[i], new PolygonSet(olderRaw[i]));
-        if (i % 2 === 1) await new Promise((r) => requestAnimationFrame(r));
-      }
-      retreatLayers = addRetreatLayers(viewer, epochs);
-      applyWeights();
-      render.kick();
-
-      // Scar intro once uncovered land is ready (skip if the user already moved the rail / started the tour)
-      if (timeline.year === 2023 && !timeline.playing && !story.active) {
-        timeline.set(1850);
-        setTimeout(() => {
-          if (timeline.year === 1850 && !timeline.playing && !story.active) {
-            timeline.play(1850, 2023, 14);
-          }
-        }, 900);
-      }
-    } catch (err) {
-      console.warn("[glaciers] uncovered-land layers failed", err);
     }
   })();
 
