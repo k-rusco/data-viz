@@ -17,6 +17,7 @@ Run:  .venv/bin/python -I scripts/build_data.py
 """
 
 import csv
+import gzip
 import json
 import math
 import os
@@ -236,9 +237,18 @@ def read_glamos_csv(name):
 
 
 def write_json(path, obj):
-    with open(path, "w") as f:
-        json.dump(obj, f, separators=(",", ":"), ensure_ascii=False)
-    log("wrote", os.path.relpath(path, ROOT), f"{os.path.getsize(path) / 1e6:.2f} MB")
+    raw = json.dumps(obj, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    with open(path, "wb") as f:
+        f.write(raw)
+    gz_path = path + ".gz"
+    with gzip.open(gz_path, "wb", compresslevel=9) as f:
+        f.write(raw)
+    log(
+        "wrote",
+        os.path.relpath(path, ROOT),
+        f"{len(raw) / 1e6:.2f} MB",
+        f"(gz {os.path.getsize(gz_path) / 1e6:.2f} MB)",
+    )
 
 
 # ---------------------------------------------------------------- main

@@ -76,11 +76,11 @@ export function buildChapters(stats, thinning) {
       view: "overview",
       layers: { thinning: false },
       play: null,
-      kicker: "Annual mass balance · stripes on the timeline",
+      kicker: "Annual mass balance · the mountain on the timeline",
       title: `${worst[0]}: worst year on record`,
       body: `In ${worst[0]}, the monitored glaciers lost on average ${Math.abs(worst[1]).toFixed(2)} m of water equivalent. That is the most negative year since continuous measurements began in 1915. Next comes ${second[0]} (−${Math.abs(
         second[1]
-      ).toFixed(2)} m). The deep red stripes at the end of the timeline are these years.`,
+      ).toFixed(2)} m). The deepest red valleys at the end of the timeline are these years.`,
     },
   ];
 }

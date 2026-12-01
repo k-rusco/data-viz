@@ -1,13 +1,12 @@
 /* global Cesium */
 // Today's ice (SGI2023) as ground polygons with a live, shimmering ice shader.
+// Tiny glaciers stay on the draped imagery layer; only larger ones get entity shaders.
 
 const ICE_SHADER = /* glsl */ `
 uniform vec4 surface;
 uniform vec4 deep;
 uniform float alphaScale;
 
-// Prefixed names and float-only literals keep this portable across GLSL compilers
-// (ANGLE/Metal, ANGLE/D3D, Safari, Firefox).
 float glacierHash(vec3 q) {
   vec3 p = fract(q * 0.3183099 + 0.1);
   p = p * 17.0;
@@ -26,18 +25,16 @@ float glacierNoise(vec3 x) {
 
 czm_material czm_getMaterial(czm_materialInput materialInput) {
   czm_material m = czm_getDefaultMaterial(materialInput);
-  // world position (metres), wrapped to keep float precision
   vec3 wc = (czm_inverseView * vec4(-materialInput.positionToEyeEC, 1.0)).xyz;
   wc = mod(wc, 20000.0);
   float tm = mod(czm_frameNumber, 100000.0) * 0.0025;
-  float nBroad = glacierNoise(wc * 0.0045 + vec3(tm, 0.0, tm * 0.7));
-  float nFine = glacierNoise(wc * 0.03 - vec3(0.0, tm * 2.0, tm));
-  float nv = nBroad * 0.65 + nFine * 0.35;
-  float glint = smoothstep(0.70, 0.86, nv);
+  // single octave — half the ALU of the old dual-noise shimmer
+  float nv = glacierNoise(wc * 0.006 + vec3(tm, 0.0, tm * 0.7));
+  float glint = smoothstep(0.72, 0.88, nv);
   vec3 col = mix(deep.rgb, surface.rgb, smoothstep(0.2, 0.8, nv));
-  col += vec3(0.85, 0.95, 1.0) * glint * 0.22;
+  col += vec3(0.85, 0.95, 1.0) * glint * 0.18;
   m.diffuse = col;
-  m.emission = col * 0.12;
+  m.emission = col * 0.10;
   m.alpha = alphaScale * mix(deep.a, surface.a, nv);
   return m;
 }
@@ -82,26 +79,46 @@ export class IceMaterialProperty {
   }
 }
 
-export async function loadIce(viewer) {
+const FLAT_ICE = () =>
+  new Cesium.ColorMaterialProperty(Cesium.Color.fromCssColorString("#9fd3ee").withAlpha(0.82));
+
+/**
+ * @param {object} [opts]
+ * @param {object|string} [opts.data] — parsed GeoJSON or URL (prefer pre-fetched gzip'd JSON)
+ * @param {number} [opts.minArea=0.5] — below this, drop the entity (imagery covers it)
+ * @param {number} [opts.shaderMinArea=2] — below this, use a flat colour instead of the shimmer shader
+ */
+export async function loadIce(viewer, { data, minArea = 0.5, shaderMinArea = 2 } = {}) {
   registerIceMaterial();
-  const ds = await Cesium.GeoJsonDataSource.load("./public/data/glaciers.geojson", {
+  const ds = await Cesium.GeoJsonDataSource.load(data ?? "./public/data/glaciers.geojson", {
     clampToGround: true,
   });
   ds.name = "ice-2023";
   const mat = new IceMaterialProperty(1.0);
+  const flat = FLAT_ICE();
+  const remove = [];
   for (const e of ds.entities.values) {
-    if (!e.polygon) continue;
-    e.polygon.material = mat;
+    if (!e.polygon) {
+      remove.push(e);
+      continue;
+    }
+    const area = e.properties?.area_km2?.getValue?.() ?? 0;
+    if (area < minArea) {
+      remove.push(e);
+      continue;
+    }
+    e.polygon.material = area >= shaderMinArea ? mat : flat;
     e.polygon.outline = false;
     e.polygon.classificationType = Cesium.ClassificationType.TERRAIN;
     e.polygon.zIndex = 10;
   }
+  for (const e of remove) ds.entities.remove(e);
   await viewer.dataSources.add(ds);
   return ds;
 }
 
 /** Swap to a plain built-in colour material (used if the custom shader fails on this GPU). */
 export function useFallbackIce(ds) {
-  const flat = new Cesium.ColorMaterialProperty(Cesium.Color.fromCssColorString("#9fd3ee").withAlpha(0.88));
+  const flat = FLAT_ICE();
   for (const e of ds.entities.values) if (e.polygon) e.polygon.material = flat;
 }

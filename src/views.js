@@ -43,19 +43,109 @@ export function setView(viewer, key) {
   viewer.camera.lookAtTransform(Cesium.Matrix4.IDENTITY);
 }
 
-/** Rotate to north-up around the point at the screen centre, keeping distance and tilt. */
-export function northUp(viewer) {
-  const scene = viewer.scene;
-  const cam = viewer.camera;
-  const center = new Cesium.Cartesian2(scene.canvas.clientWidth / 2, scene.canvas.clientHeight / 2);
-  const target = scene.pickPosition(center) || cam.pickEllipsoid(center);
-  if (!target) {
-    cam.flyTo({ destination: cam.positionWC, orientation: { heading: 0, pitch: cam.pitch, roll: 0 }, duration: 0.8 });
-    return;
+/** Invert mouse-wheel zoom (scroll up zooms out). Pinch zoom stays as Cesium default. */
+export function invertScrollZoom(viewer) {
+  const controller = viewer.scene.screenSpaceCameraController;
+  controller.zoomEventTypes = [Cesium.CameraEventType.PINCH];
+
+  viewer.canvas.addEventListener(
+    "wheel",
+    (e) => {
+      if (!controller.enableInputs || !controller.enableZoom) return;
+      e.preventDefault();
+      const height = Math.max(viewer.camera.positionCartographic.height, 200);
+      const amount = Math.min(height * 0.35, Math.abs(e.deltaY) * height * 0.0025);
+      // Default Cesium: scroll up (deltaY < 0) zooms in — reverse that
+      if (e.deltaY < 0) viewer.camera.zoomOut(amount);
+      else viewer.camera.zoomIn(amount);
+      viewer.scene.requestRender();
+    },
+    { passive: false }
+  );
+}
+
+/**
+ * Fly to a glacier polygon, then slowly orbit until the user takes over.
+ * @returns {{ focusEntity: (entity) => Promise<void>, stop: () => void }}
+ */
+export function createOrbitController(viewer, { onTick } = {}) {
+  let animId = 0;
+  let inputHandler = null;
+  let generation = 0;
+
+  function stop() {
+    generation++;
+    if (animId) {
+      cancelAnimationFrame(animId);
+      animId = 0;
+    }
+    if (inputHandler) {
+      inputHandler.destroy();
+      inputHandler = null;
+    }
+    viewer.camera.lookAtTransform(Cesium.Matrix4.IDENTITY);
   }
-  const range = Cesium.Cartesian3.distance(cam.positionWC, target);
-  cam.flyToBoundingSphere(new Cesium.BoundingSphere(target, 1), {
-    offset: new Cesium.HeadingPitchRange(0, cam.pitch, range),
-    duration: 0.9,
-  });
+
+  function sphereFromEntity(entity) {
+    const hierarchy = entity.polygon?.hierarchy?.getValue(Cesium.JulianDate.now());
+    if (!hierarchy?.positions?.length) return null;
+    return Cesium.BoundingSphere.fromPoints(hierarchy.positions);
+  }
+
+  async function focusEntity(entity) {
+    const sphere = sphereFromEntity(entity);
+    if (!sphere) return;
+
+    stop();
+    const gen = ++generation;
+
+    const radius = Math.max(sphere.radius, 500);
+    // Keep a generous standoff so small glaciers aren't framed too tightly
+    const range = Math.min(Math.max(radius * 4.5, 9000), 100000);
+    const pitch = Cesium.Math.toRadians(-34);
+    const heading = viewer.camera.heading;
+
+    await new Promise((resolve) => {
+      viewer.camera.flyToBoundingSphere(sphere, {
+        offset: new Cesium.HeadingPitchRange(heading, pitch, range),
+        duration: 2.4,
+        complete: resolve,
+        cancel: resolve,
+      });
+    });
+    if (gen !== generation) return;
+
+    const center = Cesium.Cartesian3.clone(sphere.center);
+    let h = viewer.camera.heading;
+    const p = pitch;
+    const r = Cesium.Cartesian3.distance(viewer.camera.positionWC, center) || range;
+
+    viewer.camera.lookAt(center, new Cesium.HeadingPitchRange(h, p, r));
+
+    let last = performance.now();
+    const tick = (now) => {
+      if (gen !== generation) return;
+      const dt = Math.min(0.05, (now - last) / 1000);
+      last = now;
+      h += dt * 0.14; // ~8°/s
+      viewer.camera.lookAt(center, new Cesium.HeadingPitchRange(h, p, r));
+      onTick?.();
+      animId = requestAnimationFrame(tick);
+    };
+    animId = requestAnimationFrame(tick);
+
+    // Any drag / wheel / pinch hands control back to the user
+    inputHandler = new Cesium.ScreenSpaceEventHandler(viewer.canvas);
+    const release = () => {
+      if (gen !== generation) return;
+      stop();
+    };
+    inputHandler.setInputAction(release, Cesium.ScreenSpaceEventType.LEFT_DOWN);
+    inputHandler.setInputAction(release, Cesium.ScreenSpaceEventType.RIGHT_DOWN);
+    inputHandler.setInputAction(release, Cesium.ScreenSpaceEventType.MIDDLE_DOWN);
+    inputHandler.setInputAction(release, Cesium.ScreenSpaceEventType.WHEEL);
+    inputHandler.setInputAction(release, Cesium.ScreenSpaceEventType.PINCH_START);
+  }
+
+  return { focusEntity, stop };
 }

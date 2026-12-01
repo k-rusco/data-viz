@@ -1,23 +1,35 @@
-// Timeline rail: annual mass-balance "melt stripes", era legend bands, epoch ticks,
+// Timeline rail: miniature mass-balance "mountain", era legend bands, epoch ticks,
 // a draggable cursor, play/pause, and the kinetic readout above it.
 import { ERA_COLORS } from "./raster.js";
 
 export const T0 = 1850;
 export const T1 = 2026;
-const STRIPES_FROM = 1915; // continuous multi-glacier record (Silvretta, Clariden, Aletsch…)
+const MB_FROM = 1915; // continuous multi-glacier record (Silvretta, Clariden, Aletsch…)
 
 const ease = (t) => t * t * (3 - 2 * t);
 const clamp01 = (t) => Math.max(0, Math.min(1, t));
 const fmt = (n) => Math.round(n).toLocaleString("en-US");
 
-// diverging: loss (ember red) ← neutral grey → gain (glacial blue)
-function mbColor(b) {
+function mixRgb(a, b, t) {
+  return a.map((v, i) => Math.round(v + (b[i] - v) * t));
+}
+
+/** Fill colour for a mass-balance value (blue up / red down). */
+function mbFill(b) {
   const t = Math.min(1, Math.abs(b) / 2.4);
-  const neutral = [72, 74, 78];
-  const pole = b < 0 ? [214, 72, 40] : [86, 160, 222];
-  const k = Math.pow(t, 0.8);
-  const c = neutral.map((v, i) => Math.round(v + (pole[i] - v) * k));
-  return `rgb(${c[0]},${c[1]},${c[2]})`;
+  const k = Math.pow(t, 0.75);
+  const rgb =
+    b >= 0 ? mixRgb([70, 88, 104], [110, 190, 240], k) : mixRgb([90, 70, 62], [220, 78, 42], k);
+  const a = 0.28 + 0.5 * k;
+  return `rgba(${rgb[0]},${rgb[1]},${rgb[2]},${a})`;
+}
+
+function mbStroke(b) {
+  const t = Math.min(1, Math.abs(b) / 2.4);
+  const k = Math.pow(t, 0.75);
+  const rgb =
+    b >= 0 ? mixRgb([140, 180, 210], [190, 230, 255], k) : mixRgb([200, 140, 110], [255, 170, 120], k);
+  return `rgba(${rgb[0]},${rgb[1]},${rgb[2]},${0.55 + 0.4 * k})`;
 }
 
 export class Timeline {
@@ -34,13 +46,13 @@ export class Timeline {
     this.cursor = document.getElementById("cursor");
     this.cursorLabel = document.getElementById("cursorLabel");
     this.tip = document.getElementById("tip");
-    this.stripes = document.getElementById("stripes");
+    this.chart = document.getElementById("mbChart");
     this.playBtn = document.getElementById("play");
     this.playIcon = document.getElementById("playIcon");
 
     this.buildBands();
-    this.drawStripes();
-    window.addEventListener("resize", () => this.drawStripes());
+    this.drawMountain();
+    window.addEventListener("resize", () => this.drawMountain());
     this.bindInput();
     this.set(this.year);
   }
@@ -80,23 +92,90 @@ export class Timeline {
     }
   }
 
-  drawStripes() {
-    const c = this.stripes;
+  /** Tiny zero-centred mountain: gains up (blue), losses down (red). */
+  drawMountain() {
+    const c = this.chart;
+    if (!c) return;
     const r = c.getBoundingClientRect();
     const dpr = window.devicePixelRatio || 1;
-    c.width = Math.max(1, Math.round(r.width * dpr));
-    c.height = Math.max(1, Math.round(r.height * dpr));
+    const W = Math.max(1, Math.round(r.width * dpr));
+    const H = Math.max(1, Math.round(r.height * dpr));
+    c.width = W;
+    c.height = H;
     const g = c.getContext("2d");
-    g.clearRect(0, 0, c.width, c.height);
-    const pxPerYear = c.width / (T1 - T0);
-    // before the record: a faint "unmeasured" texture
-    g.fillStyle = "rgba(255,255,255,0.04)";
-    g.fillRect(0, 0, (STRIPES_FROM - T0) * pxPerYear, c.height);
-    for (const [y, { b }] of this.mb) {
-      if (y < STRIPES_FROM) continue;
-      g.fillStyle = mbColor(b);
-      const x0 = (y - 1 - T0) * pxPerYear; // hydrological year ends in y
-      g.fillRect(Math.floor(x0), 0, Math.ceil(pxPerYear) + 0.5, c.height);
+    g.clearRect(0, 0, W, H);
+
+    const pxPerYear = W / (T1 - T0);
+    // before the continuous record
+    g.fillStyle = "rgba(255,255,255,0.035)";
+    g.fillRect(0, 0, (MB_FROM - T0) * pxPerYear, H);
+
+    const series = [...this.mb.entries()]
+      .filter(([y]) => y >= MB_FROM)
+      .sort((a, b) => a[0] - b[0]);
+    if (!series.length) return;
+
+    let maxAbs = 0;
+    for (const [, { b }] of series) maxAbs = Math.max(maxAbs, Math.abs(b));
+    maxAbs = Math.max(maxAbs, 0.8);
+
+    const mid = H * 0.5;
+    // keep the silhouette inside the chart band (eras sit just below)
+    const amp = H * 0.4;
+    const xOf = (y) => (y - 0.5 - T0) * pxPerYear;
+    const yOf = (b) => mid - (b / maxAbs) * amp;
+
+    const pts = series.map(([y, { b }]) => ({ x: xOf(y), y: yOf(b), b }));
+
+    // zero baseline
+    g.strokeStyle = "rgba(255,255,255,0.18)";
+    g.lineWidth = Math.max(1, dpr * 0.75);
+    g.beginPath();
+    g.moveTo(pts[0].x, mid);
+    g.lineTo(pts[pts.length - 1].x, mid);
+    g.stroke();
+
+    // filled mountain lobes, split at zero crossings so blue/red stay clean
+    const fillSeg = (a, b) => {
+      const avg = (a.b + b.b) * 0.5;
+      g.fillStyle = mbFill(avg);
+      g.beginPath();
+      g.moveTo(a.x, mid);
+      g.lineTo(a.x, a.y);
+      g.lineTo(b.x, b.y);
+      g.lineTo(b.x, mid);
+      g.closePath();
+      g.fill();
+    };
+
+    for (let i = 1; i < pts.length; i++) {
+      const a = pts[i - 1];
+      const b = pts[i];
+      if (a.b === 0 && b.b === 0) continue;
+      if (a.b === 0 || b.b === 0 || Math.sign(a.b) === Math.sign(b.b)) {
+        fillSeg(a, b);
+        continue;
+      }
+      // cross zero: split so each lobe keeps its colour
+      const t = Math.abs(a.b) / (Math.abs(a.b) + Math.abs(b.b));
+      const zx = a.x + (b.x - a.x) * t;
+      const z = { x: zx, y: mid, b: 0 };
+      fillSeg(a, z);
+      fillSeg(z, b);
+    }
+
+    // ridge stroke (the mountain outline), coloured by sign
+    g.lineJoin = "round";
+    g.lineCap = "round";
+    g.lineWidth = Math.max(1.1, dpr);
+    for (let i = 1; i < pts.length; i++) {
+      const a = pts[i - 1];
+      const b = pts[i];
+      g.strokeStyle = mbStroke((a.b + b.b) * 0.5 || a.b || b.b);
+      g.beginPath();
+      g.moveTo(a.x, a.y);
+      g.lineTo(b.x, b.y);
+      g.stroke();
     }
   }
 
@@ -135,10 +214,10 @@ export class Timeline {
     const r = this.track.getBoundingClientRect();
     const m = this.mb.get(year);
     let html = `<strong>${year}</strong>`;
-    if (m && year >= STRIPES_FROM) {
+    if (m && year >= MB_FROM) {
       const sign = m.b > 0 ? "+" : "−";
       html += `<span>${sign}${Math.abs(m.b).toFixed(2)} m w.e. · ${m.n} glacier${m.n > 1 ? "s" : ""} measured</span>`;
-    } else if (year < STRIPES_FROM) {
+    } else if (year < MB_FROM) {
       html += `<span>before the continuous mass-balance record</span>`;
     }
     const iy = this.epochYears.indexOf(year);

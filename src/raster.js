@@ -4,11 +4,11 @@
 // Each layer is "paint these polygons, then erase those polygons", evaluated per tile.
 // That gives exact boolean differences between inventories without any GIS library:
 //   uncovered land of era k = ice(epoch k) − ice(every later epoch)
-//   ghost ice of epoch k    = ice(epoch k) − ice(2023)
 
 export const SWISS_RECT_DEG = [5.9, 45.75, 10.55, 47.85];
 const TILE = 256;
-const MAX_LEVEL = 14;
+const MAX_LEVEL = 13;
+const CACHE_MAX = 192;
 
 // ---------- polygon store with a coarse grid index ----------
 const CELL = 0.05; // degrees
@@ -80,26 +80,34 @@ function grainPattern(hex, seed = 1) {
   return c;
 }
 
-function hatchPattern(fill, line) {
+function iceFillPattern() {
   const c = document.createElement("canvas");
-  c.width = c.height = 12;
+  c.width = c.height = 64;
   const g = c.getContext("2d");
-  g.fillStyle = fill;
-  g.fillRect(0, 0, 12, 12);
-  g.strokeStyle = line;
-  g.lineWidth = 1.6;
-  g.beginPath();
-  // 45° hatch that tiles seamlessly
-  g.moveTo(-3, 3); g.lineTo(3, -3);
-  g.moveTo(-3, 15); g.lineTo(15, -3);
-  g.moveTo(9, 15); g.lineTo(15, 9);
-  g.stroke();
+  const grad = g.createLinearGradient(0, 0, 64, 64);
+  grad.addColorStop(0, "#9fd3ee");
+  grad.addColorStop(0.55, "#6eb4d8");
+  grad.addColorStop(1, "#4a94bc");
+  g.fillStyle = grad;
+  g.fillRect(0, 0, 64, 64);
+  let s = 42;
+  const rnd = () => ((s = (s * 9301 + 49297) % 233280) / 233280);
+  for (let i = 0; i < 180; i++) {
+    g.fillStyle = `rgba(255,255,255,${0.04 + rnd() * 0.12})`;
+    g.fillRect(rnd() * 64, rnd() * 64, 1 + rnd() * 2, 1 + rnd());
+  }
   return c;
 }
 
+const EMPTY_TILE = (() => {
+  const c = document.createElement("canvas");
+  c.width = c.height = TILE;
+  return c;
+})();
+
 // ---------- imagery provider ----------
 class CanvasPolygonProvider {
-  constructor({ paint, erase = [], fill, stroke, strokeWidth = 1.2, minPx = 0 }) {
+  constructor({ paint, erase = [], fill, stroke, strokeWidth = 1.2 }) {
     this.paint = paint;
     this.erase = erase;
     this.fill = fill; // canvas (pattern source) or css colour
@@ -118,6 +126,7 @@ class CanvasPolygonProvider {
     this.hasAlphaChannel = true;
     this.ready = true;
     this.readyPromise = Promise.resolve(true);
+    this._cache = new Map();
   }
 
   getTileCredits() {
@@ -129,19 +138,31 @@ class CanvasPolygonProvider {
   }
 
   requestImage(x, y, level) {
+    const key = (level << 24) ^ (x << 12) ^ y;
+    const hit = this._cache.get(key);
+    if (hit) {
+      // refresh LRU order
+      this._cache.delete(key);
+      this._cache.set(key, hit);
+      return Promise.resolve(hit);
+    }
+
     const r = this.tilingScheme.tileXYToRectangle(x, y, level);
     const w = Cesium.Math.toDegrees(r.west);
     const e = Cesium.Math.toDegrees(r.east);
     const s = Cesium.Math.toDegrees(r.south);
     const n = Cesium.Math.toDegrees(r.north);
+    const pad = (e - w) * 0.02;
+    const polys = this.paint.flatMap((set) => set.query(w - pad, s - pad, e + pad, n + pad));
+    if (!polys.length) {
+      this._remember(key, EMPTY_TILE);
+      return Promise.resolve(EMPTY_TILE);
+    }
+
     const canvas = document.createElement("canvas");
     canvas.width = TILE;
     canvas.height = TILE;
-    const ctx = canvas.getContext("2d");
-    const pad = (e - w) * 0.02;
-    const polys = this.paint.flatMap((set) => set.query(w - pad, s - pad, e + pad, n + pad));
-    if (!polys.length) return Promise.resolve(canvas);
-
+    const ctx = canvas.getContext("2d", { alpha: true });
     const tf = { w, n, sx: TILE / (e - w), sy: TILE / (n - s) };
     tracePolys(ctx, polys, tf);
     if (this.fill instanceof HTMLCanvasElement) {
@@ -172,25 +193,46 @@ class CanvasPolygonProvider {
       }
       ctx.globalCompositeOperation = "source-over";
     }
+    this._remember(key, canvas);
     return Promise.resolve(canvas);
+  }
+
+  _remember(key, canvas) {
+    if (this._cache.size >= CACHE_MAX) {
+      const oldest = this._cache.keys().next().value;
+      this._cache.delete(oldest);
+    }
+    this._cache.set(key, canvas);
   }
 }
 
 // ---------- palette ----------
 // Land uncovered in each interval: one hue (ember), dark → bright, newest brightest.
 export const ERA_COLORS = ["#6e2a1c", "#9c3b22", "#c8542a", "#e9793a", "#ffb067"];
-export const ICE_GHOST_FILL = "rgba(168, 214, 240, 0.30)";
-export const ICE_GHOST_LINE = "rgba(214, 240, 255, 0.55)";
+
+/** Static 2023 ice as a cheap draped imagery layer (shown until / behind entity ice). */
+export function addIceImagery(viewer, iceSet) {
+  const layer = viewer.imageryLayers.addImageryProvider(
+    new CanvasPolygonProvider({
+      paint: [iceSet],
+      erase: [],
+      fill: iceFillPattern(),
+      stroke: "rgba(210, 240, 255, 0.55)",
+      strokeWidth: 0.9,
+    })
+  );
+  layer.alpha = 0.88;
+  return layer;
+}
 
 /**
- * Build all inventory-driven imagery layers.
+ * Build inventory-driven imagery layers (uncovered-land eras + 1850 limit contour).
  * @param epochs Map year -> PolygonSet (must include 2023)
  */
 export function addRetreatLayers(viewer, epochs) {
   const years = [...epochs.keys()].sort((a, b) => a - b);
   const layers = viewer.imageryLayers;
   const eras = [];
-  const ghosts = [];
 
   // Uncovered land, oldest first so newer bands sit on top
   for (let i = 0; i < years.length - 1; i++) {
@@ -206,23 +248,7 @@ export function addRetreatLayers(viewer, epochs) {
     eras.push({ from: years[i], to: years[i + 1], layer });
   }
 
-  // Ghost ice for each past inventory (minus today's ice, which is drawn live on top)
-  const hatch = hatchPattern(ICE_GHOST_FILL, ICE_GHOST_LINE);
-  for (let i = 0; i < years.length - 1; i++) {
-    const provider = new CanvasPolygonProvider({
-      paint: [epochs.get(years[i])],
-      erase: [epochs.get(2023)],
-      fill: hatch,
-      stroke: "rgba(225, 244, 255, 0.85)",
-      strokeWidth: 1.1,
-    });
-    const layer = layers.addImageryProvider(provider);
-    layer.alpha = 0;
-    layer.show = false;
-    ghosts.push({ year: years[i], layer });
-  }
-
-  // The Little-Ice-Age high-water mark: a fine 1850 contour, always present
+  // The Little-Ice-Age high-water mark: a fine 1850 contour
   const limit = layers.addImageryProvider(
     new CanvasPolygonProvider({
       paint: [epochs.get(years[0])],
@@ -234,5 +260,5 @@ export function addRetreatLayers(viewer, epochs) {
   );
   limit.alpha = 0.8;
 
-  return { years, eras, ghosts, limit };
+  return { years, eras, limit };
 }
