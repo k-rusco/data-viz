@@ -80,22 +80,13 @@ function grainPattern(hex, seed = 1) {
   return c;
 }
 
+/** Flat white ice fill (no stroke, no blue tint). */
 function iceFillPattern() {
   const c = document.createElement("canvas");
-  c.width = c.height = 64;
+  c.width = c.height = 8;
   const g = c.getContext("2d");
-  const grad = g.createLinearGradient(0, 0, 64, 64);
-  grad.addColorStop(0, "#9fd3ee");
-  grad.addColorStop(0.55, "#6eb4d8");
-  grad.addColorStop(1, "#4a94bc");
-  g.fillStyle = grad;
-  g.fillRect(0, 0, 64, 64);
-  let s = 42;
-  const rnd = () => ((s = (s * 9301 + 49297) % 233280) / 233280);
-  for (let i = 0; i < 180; i++) {
-    g.fillStyle = `rgba(255,255,255,${0.04 + rnd() * 0.12})`;
-    g.fillRect(rnd() * 64, rnd() * 64, 1 + rnd() * 2, 1 + rnd());
-  }
+  g.fillStyle = "#ffffff";
+  g.fillRect(0, 0, 8, 8);
   return c;
 }
 
@@ -211,7 +202,7 @@ class CanvasPolygonProvider {
 export const ERA_COLORS = ["#6e2a1c", "#9c3b22", "#c8542a", "#e9793a", "#ffb067"];
 
 /**
- * Build inventory-driven imagery layers (uncovered-land eras + 1850 limit contour).
+ * Build inventory-driven uncovered-land imagery (fill only, no strokes).
  * @param epochs Map year -> PolygonSet (must include 2023)
  */
 export function addRetreatLayers(viewer, epochs) {
@@ -233,19 +224,7 @@ export function addRetreatLayers(viewer, epochs) {
     eras.push({ from: years[i], to: years[i + 1], layer });
   }
 
-  // The Little-Ice-Age high-water mark: a fine 1850 contour
-  const limit = layers.addImageryProvider(
-    new CanvasPolygonProvider({
-      paint: [epochs.get(years[0])],
-      erase: [],
-      fill: "rgba(0,0,0,0)",
-      stroke: "rgba(235, 248, 255, 0.55)",
-      strokeWidth: 0.9,
-    })
-  );
-  limit.alpha = 0.8;
-
-  return { years, eras, limit };
+  return { years, eras, limit: null };
 }
 
 /**
@@ -263,8 +242,6 @@ export function addIcePresentLayers(viewer, epochs) {
         paint: [epochs.get(y)],
         erase: [],
         fill,
-        stroke: "rgba(210, 240, 255, 0.55)",
-        strokeWidth: 0.9,
       })
     );
     layer.alpha = 0;

@@ -1,17 +1,19 @@
 /* global Cesium */
 import { PolygonSet, SWISS_RECT_DEG, addRetreatLayers, addIcePresentLayers } from "./src/raster.js";
-import { loadIce, useFallbackIce } from "./src/ice.js";
+import { loadIcePickTargets } from "./src/ice.js";
 import { addRetreat } from "./src/retreat.js";
 import { createThinning } from "./src/thinning.js";
 import { Timeline } from "./src/timeline.js";
-import { Story, buildChapters } from "./src/story.js";
+import { Intro, buildIntro } from "./src/story.js";
 import { VIEWS, setView, invertScrollZoom, createOrbitController } from "./src/views.js";
 import { installGlacierNames } from "./src/names.js";
 
 const EPOCH_YEARS = [1850, 1931, 1973, 2010, 2016, 2023];
 const ERA_MAX_ALPHA = 0.82;
-const ICE_MAX_ALPHA = 0.88;
-const ICE_UNDER_ENTITY = 0.4;
+const ICE_MAX_ALPHA = 0.9;
+const NEARBY_DIM = 0.1;
+/** Camera height (m) above which a focused glacier selection is cleared. */
+const FOCUS_CLEAR_HEIGHT = 140000;
 
 const canDecompress = typeof DecompressionStream === "function";
 
@@ -176,15 +178,6 @@ function stylePlaceLabel(entity, { size = 12, fill = "#e8e6e1", weight = 600 } =
   });
 }
 
-/** Slim info card — name + elevation only (detail lives on-map). */
-function showInfo(props) {
-  const get = (k) => props[k]?.getValue?.();
-  const elev = get("masl_min") ? `${get("masl_min")}–${get("masl_max")} m` : null;
-  document.getElementById("infoTitle").textContent = get("name") || "Unnamed glacier";
-  document.getElementById("infoBody").innerHTML = elev ? `<dt>Elevation</dt><dd>${elev}</dd>` : "";
-  document.getElementById("info").classList.remove("hidden");
-}
-
 async function main() {
   setStatus("Connecting to Swiss terrain…");
   const viewer = await createViewer();
@@ -215,26 +208,69 @@ async function main() {
   render.kick();
 
   let retreat = null;
-  let ice = null;
+  let icePick = null;
+  let iceBySgi = new Map();
   let glacierNames = null;
+  let placesDs = null;
+  let placeBaseColors = new Map();
+  let focusedSgi = null;
+  /** Camera height after focus settles; null while flying in (avoids clearing mid-flight). */
+  let focusSettleHeight = null;
   let thinning = {
     bySgi: new Map(),
     setShown: async () => {},
     setExaggeration: () => {},
   };
 
+  function setPlacesOpacity(alpha) {
+    if (!placesDs) return;
+    for (const e of placesDs.entities.values) {
+      if (!e.label) continue;
+      const base = placeBaseColors.get(e) || Cesium.Color.fromCssColorString("#e8e6e1");
+      e.label.fillColor = base.withAlpha(alpha);
+    }
+  }
+
+  function clearGlacierFocus() {
+    if (!focusedSgi) return;
+    focusedSgi = null;
+    focusSettleHeight = null;
+    glacierNames?.clear();
+    setPlacesOpacity(1);
+    render.kick();
+  }
+
+  function resolveFocusEntity(sgi, picked) {
+    if (picked?.polygon) return picked;
+    return iceBySgi.get(String(sgi)) || glacierNames?.bySgi.get(sgi)?.entity || picked;
+  }
+
+  function focusGlacier(sgi, picked) {
+    const entity = resolveFocusEntity(sgi, picked);
+    if (!entity) return;
+    focusedSgi = sgi;
+    focusSettleHeight = null;
+    glacierNames?.select(sgi);
+    glacierNames?.setNearbyOpacity(NEARBY_DIM);
+    setPlacesOpacity(NEARBY_DIM);
+    render.kick();
+    orbit.focusEntity(entity).then((ok) => {
+      if (focusedSgi !== sgi) return;
+      if (!ok) {
+        clearGlacierFocus();
+        return;
+      }
+      focusSettleHeight = viewer.camera.positionCartographic?.height ?? 0;
+      render.kick();
+    });
+  }
+
   // ---------- render-error recovery ----------
   let renderFailures = 0;
   viewer.scene.renderError.addEventListener((_scene, err) => {
     renderFailures++;
     console.error("[glaciers] render error", renderFailures, err);
-    if (renderFailures === 1 && ice) {
-      useFallbackIce(ice);
-      setTimeout(() => {
-        viewer.useDefaultRenderLoop = true;
-        render.kick();
-      }, 50);
-    } else if (renderFailures === 2) {
+    if (renderFailures === 1) {
       retreat?.ds.entities.values.forEach((e) => {
         if (e.polygon) return;
         if (e.polyline) e.polyline.material = Cesium.Color.fromCssColorString("#ffb067");
@@ -260,24 +296,18 @@ async function main() {
   function applyWeights() {
     if (!weights) return;
     const setA = (layer, a) => {
+      if (!layer) return;
       layer.alpha = a;
       layer.show = a > 0.004;
     };
     retreatLayers.eras.forEach((e, i) => setA(e.layer, on.scars ? weights.eras[i] * ERA_MAX_ALPHA : 0));
-    setA(retreatLayers.limit, on.scars ? 0.8 : 0);
-
-    const last = weights.ice.length - 1;
-    const nearToday = weights.ice[last] > 0.2;
-    if (ice) ice.show = on.ice && nearToday;
-    icePresent.layers.forEach((e, i) => {
-      const maxA = i === last && ice?.show ? ICE_UNDER_ENTITY : ICE_MAX_ALPHA;
-      setA(e.layer, on.ice ? weights.ice[i] * maxA : 0);
-    });
+    icePresent.layers.forEach((e, i) => setA(e.layer, on.ice ? weights.ice[i] * ICE_MAX_ALPHA : 0));
+    if (icePick) icePick.show = on.ice;
     render.kick();
   }
 
   function syncAnimation() {
-    render.setAnimated(on.ice || on.retreat || !!timeline?.playing);
+    render.setAnimated(on.retreat || !!timeline?.playing);
   }
 
   function setLayer(key, value) {
@@ -313,54 +343,74 @@ async function main() {
     },
   });
 
-  const story = new Story({
+  const intro = new Intro({
     viewer,
     timeline,
-    chapters: buildChapters(stats, thinning.bySgi),
-    setLayer,
+    onEnter: () => {
+      orbit.stop();
+      timeline.set(1850);
+      timeline.play(1850, 2023, 14);
+      syncAnimation();
+      render.kick();
+    },
   });
 
   // ---------- controls ----------
+  const controls = document.getElementById("controls");
+  const filterToggle = document.getElementById("filterToggle");
+  const layerChips = document.getElementById("layerChips");
+  const setFilterOpen = (open) => {
+    controls.classList.toggle("open", open);
+    layerChips.hidden = !open;
+    filterToggle.setAttribute("aria-expanded", String(open));
+  };
+  filterToggle.addEventListener("click", (e) => {
+    e.stopPropagation();
+    setFilterOpen(layerChips.hidden);
+  });
+  document.addEventListener("pointerdown", (e) => {
+    if (!controls.classList.contains("open")) return;
+    if (!controls.contains(e.target)) setFilterOpen(false);
+  });
   document.querySelectorAll(".chip").forEach((chip) =>
     chip.addEventListener("click", () => setLayer(chip.dataset.layer, !on[chip.dataset.layer]))
   );
-  document.getElementById("tour").addEventListener("click", () => {
-    orbit.stop();
-    story.start();
-  });
 
   const handler = new Cesium.ScreenSpaceEventHandler(viewer.scene.canvas);
   handler.setInputAction((m) => {
-    const picked = viewer.scene.pick(m.position);
-    const ent = picked?.id;
-    if (ent?.polygon && ent.properties?.sgi_id) {
-      if (story.active) story.exit();
-      const sgi = ent.properties.sgi_id.getValue?.() ?? ent.properties.sgi_id;
-      showInfo(ent.properties);
-      glacierNames?.select(sgi);
-      orbit.focusEntity(ent).then(() => render.kick());
-    } else {
-      document.getElementById("info").classList.add("hidden");
-      glacierNames?.clear();
-      render.kick();
+    if (intro.active) return;
+    // Prefer glacier polygons / labels; drill in case a billboard sits above the pick target
+    const hits = viewer.scene.drillPick(m.position, 8) || [];
+    let ent = null;
+    for (const h of hits) {
+      const id = h?.id;
+      if (id?.properties?.sgi_id) {
+        ent = id;
+        break;
+      }
     }
+    if (!ent) {
+      const top = viewer.scene.pick(m.position);
+      ent = top?.id;
+    }
+    const sgi = ent?.properties?.sgi_id?.getValue?.() ?? ent?.properties?.sgi_id;
+    if (sgi) focusGlacier(String(sgi), ent);
+    else clearGlacierFocus();
   }, Cesium.ScreenSpaceEventType.LEFT_CLICK);
-  document.getElementById("closeInfo").addEventListener("click", () => {
-    document.getElementById("info").classList.add("hidden");
-    glacierNames?.clear();
-    render.kick();
-  });
-  window.addEventListener("keydown", (e) => {
-    if (e.key === "Escape" && story.active) story.exit();
+
+  // Zooming back out clears focus so nearby labels return to full opacity
+  viewer.camera.changed.addEventListener(() => {
+    if (!focusedSgi || focusSettleHeight == null) return;
+    const h = viewer.camera.positionCartographic?.height ?? 0;
+    const clearAt = Math.max(FOCUS_CLEAR_HEIGHT, focusSettleHeight * 2.5);
+    if (h >= clearAt) clearGlacierFocus();
   });
 
-  // ---------- reveal as soon as draped layers exist ----------
-  timeline.set(1850);
+  // ---------- reveal intro over Swiss overview ----------
+  timeline.set(2023);
   syncAnimation();
+  intro.show(buildIntro(stats));
   document.getElementById("loading").classList.add("done");
-  setTimeout(() => {
-    if (timeline.year === 1850 && !story.active) timeline.play(1850, 2023, 14);
-  }, 1800);
 
   // ---------- background: interactive ice, retreat trails, labels, thinning meta ----------
   (async () => {
@@ -372,9 +422,10 @@ async function main() {
         Cesium.GeoJsonDataSource.load("./public/data/places.geojson"),
         fetchJson("./public/data/glaciers.geojson"),
       ]);
-      const iceDs = await loadIce(viewer, { data: iceGeo });
-
-      ice = iceDs;
+      const pick = await loadIcePickTargets(viewer, { data: iceGeo });
+      icePick = pick.ds;
+      iceBySgi = pick.bySgi;
+      icePick.show = on.ice;
       applyWeights();
 
       retreat = addRetreat(viewer, termini, stats, EPOCH_YEARS);
@@ -382,17 +433,26 @@ async function main() {
       retreat.setYear(timeline.year);
 
       thinning = createThinning(viewer, thinGeo);
-      // rebuild story chapters now that thinning metadata exists
-      story.chapters = buildChapters(stats, thinning.bySgi);
 
-      glacierNames = installGlacierNames(labels);
+      const elevBySgi = new Map();
+      for (const f of iceGeo.features || []) {
+        const p = f.properties || {};
+        if (!p.sgi_id) continue;
+        elevBySgi.set(String(p.sgi_id), { masl_min: p.masl_min, masl_max: p.masl_max });
+      }
+      glacierNames = installGlacierNames(labels, elevBySgi);
+
+      placesDs = places;
+      placeBaseColors = new Map();
       places.entities.values.forEach((e) => {
         const kind = e.properties?.kind?.getValue?.();
+        const fill = kind === "lake" ? "#9fb3c4" : "#ecebe6";
         stylePlaceLabel(e, {
           size: kind === "peak" ? 13 : 12,
-          fill: kind === "lake" ? "#9fb3c4" : "#ecebe6",
+          fill,
           weight: kind === "peak" ? 650 : 550,
         });
+        placeBaseColors.set(e, Cesium.Color.fromCssColorString(fill));
       });
       labels.show = true;
       places.show = true;
@@ -406,7 +466,7 @@ async function main() {
     }
   })();
 
-  window.__glaciers = { viewer, timeline, story, VIEWS, render, orbit };
+  window.__glaciers = { viewer, timeline, intro, VIEWS, render, orbit };
 }
 
 main().catch((err) => {

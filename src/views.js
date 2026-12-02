@@ -87,35 +87,18 @@ export function createOrbitController(viewer, { onTick } = {}) {
   }
 
   function sphereFromEntity(entity) {
-    const hierarchy = entity.polygon?.hierarchy?.getValue(Cesium.JulianDate.now());
-    if (!hierarchy?.positions?.length) return null;
-    return Cesium.BoundingSphere.fromPoints(hierarchy.positions);
+    const now = Cesium.JulianDate.now();
+    const hierarchy = entity.polygon?.hierarchy?.getValue?.(now) ?? entity.polygon?.hierarchy;
+    const positions = hierarchy?.positions;
+    if (positions?.length) return Cesium.BoundingSphere.fromPoints(positions);
+
+    const pos = entity.position?.getValue?.(now) ?? entity.position;
+    if (pos) return new Cesium.BoundingSphere(pos, 2500);
+    return null;
   }
 
-  async function focusEntity(entity) {
-    const sphere = sphereFromEntity(entity);
-    if (!sphere) return;
-
-    stop();
-    const gen = ++generation;
-
-    const radius = Math.max(sphere.radius, 500);
-    // Keep a generous standoff so small glaciers aren't framed too tightly
-    const range = Math.min(Math.max(radius * 4.5, 9000), 100000);
+  function startOrbit(center, range, gen) {
     const pitch = Cesium.Math.toRadians(-34);
-    const heading = viewer.camera.heading;
-
-    await new Promise((resolve) => {
-      viewer.camera.flyToBoundingSphere(sphere, {
-        offset: new Cesium.HeadingPitchRange(heading, pitch, range),
-        duration: 2.4,
-        complete: resolve,
-        cancel: resolve,
-      });
-    });
-    if (gen !== generation) return;
-
-    const center = Cesium.Cartesian3.clone(sphere.center);
     let h = viewer.camera.heading;
     const p = pitch;
     const r = Cesium.Cartesian3.distance(viewer.camera.positionWC, center) || range;
@@ -145,6 +128,33 @@ export function createOrbitController(viewer, { onTick } = {}) {
     inputHandler.setInputAction(release, Cesium.ScreenSpaceEventType.MIDDLE_DOWN);
     inputHandler.setInputAction(release, Cesium.ScreenSpaceEventType.WHEEL);
     inputHandler.setInputAction(release, Cesium.ScreenSpaceEventType.PINCH_START);
+  }
+
+  async function focusEntity(entity) {
+    const sphere = sphereFromEntity(entity);
+    if (!sphere) return false;
+
+    stop();
+    const gen = ++generation;
+
+    const radius = Math.max(sphere.radius, 500);
+    // Keep a generous standoff so small glaciers aren't framed too tightly
+    const range = Math.min(Math.max(radius * 4.5, 9000), 100000);
+    const pitch = Cesium.Math.toRadians(-34);
+    const heading = viewer.camera.heading;
+
+    await new Promise((resolve) => {
+      viewer.camera.flyToBoundingSphere(sphere, {
+        offset: new Cesium.HeadingPitchRange(heading, pitch, range),
+        duration: 2.4,
+        complete: resolve,
+        cancel: resolve,
+      });
+    });
+    if (gen !== generation) return false;
+
+    startOrbit(Cesium.Cartesian3.clone(sphere.center), range, gen);
+    return true;
   }
 
   return { focusEntity, stop };

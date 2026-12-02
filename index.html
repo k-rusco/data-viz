@@ -19,46 +19,37 @@
     <div id="cesiumContainer"></div>
     <div class="vignette" aria-hidden="true"></div>
 
+    <!-- Intro: overview map + two key facts -->
+    <section id="intro" class="intro-panel" aria-live="polite">
+      <div class="intro-kicker" id="introKicker">Switzerland · 1850 → 2023</div>
+      <div class="intro-facts" id="introFacts"></div>
+      <button type="button" id="introStart" class="intro-start">Start</button>
+      <p class="intro-hint">or scroll to explore</p>
+    </section>
+
     <!-- Kinetic readout, driven by the timeline -->
     <section class="readout" aria-live="polite">
+      <div class="readout-row">
+        <div class="readout-value"><span id="roArea">860</span><span class="unit">km<sup>2</sup></span></div>
+        <div class="readout-meta">TOTAL AREA</div>
+      </div>
       <div class="readout-year" id="roYear">2023</div>
-      <div class="readout-area"><span id="roArea">860</span><small> km² of ice</small></div>
-      <div class="readout-pct">
-        <span class="bar"><span id="roBar"></span></span>
-        <span id="roPct">48% of the 1850 ice remains</span>
-      </div>
     </section>
 
-    <!-- Story captions -->
-    <section id="caption" class="caption hidden" aria-live="polite">
-      <div class="caption-kicker" id="capKicker"></div>
-      <h2 id="capTitle"></h2>
-      <p id="capBody"></p>
-      <div class="caption-nav">
-        <button type="button" id="capPrev" aria-label="Previous chapter">‹</button>
-        <span id="capStep"></span>
-        <button type="button" id="capNext" aria-label="Next chapter">›</button>
-        <button type="button" id="capExit" class="ghost-btn">Exit tour</button>
-      </div>
-    </section>
-
-    <!-- Controls -->
-    <nav class="controls" aria-label="Map controls">
-      <button type="button" id="tour" class="primary">▶ Tour</button>
-      <div class="chips" role="group" aria-label="Layers">
+    <!-- Layer filter menu (aligned with surface readout) -->
+    <nav class="controls" id="controls" aria-label="Map controls">
+      <div class="chips" id="layerChips" role="group" aria-label="Layers" hidden>
         <button type="button" class="chip on" data-layer="ice"><i class="sw sw-ice"></i>Ice present</button>
         <button type="button" class="chip on" data-layer="scars"><i class="sw sw-scar"></i>Uncovered land</button>
         <button type="button" class="chip on" data-layer="retreat"><i class="sw sw-trail"></i>Retreat</button>
         <button type="button" class="chip" data-layer="thinning"><i class="sw sw-wall"></i>Mass loss</button>
       </div>
+      <button type="button" class="filter-toggle" id="filterToggle" aria-label="Filter layers" aria-expanded="false" aria-controls="layerChips">
+        <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
+          <path d="M4 5h16l-6.2 7.2V19l-3.6 1.8v-8.6L4 5z" fill="currentColor"/>
+        </svg>
+      </button>
     </nav>
-
-    <!-- Glacier details on click -->
-    <div id="info" class="info hidden">
-      <button type="button" id="closeInfo" aria-label="Close">×</button>
-      <h2 id="infoTitle">Glacier</h2>
-      <dl id="infoBody"></dl>
-    </div>
 
     <!-- Timeline rail: mass-balance mountain + epoch bands -->
     <footer class="rail" id="rail">
@@ -85,6 +76,6 @@
       <p id="loadStatus" class="load-status">Starting…</p>
     </div>
 
-    <script src="app.js" type="module"></script>
+    <script src="app.js?v=20251202e" type="module"></script>
   </body>
 </html>

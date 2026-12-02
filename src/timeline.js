@@ -276,17 +276,8 @@ export class Timeline {
     this.track.setAttribute("aria-valuenow", Math.round(y));
 
     const area = this.areaAt(y);
-    const pct = (area / this.areas[0]) * 100;
     document.getElementById("roYear").textContent = Math.round(y);
     document.getElementById("roArea").textContent = fmt(area);
-    document.getElementById("roBar").style.width = `${pct}%`;
-    const last = this.epochYears[this.epochYears.length - 1];
-    document.getElementById("roPct").textContent =
-      y > last + 0.5
-        ? `${Math.round(pct)}% of the 1850 ice · latest inventory ${last}`
-        : y < this.epochYears[0] + 0.5
-        ? "Little Ice Age maximum"
-        : `${Math.round(pct)}% of the 1850 ice remains`;
 
     this.onChange?.(y, this.weights(y));
   }
