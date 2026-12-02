@@ -43,22 +43,81 @@ export function setView(viewer, key) {
   viewer.camera.lookAtTransform(Cesium.Matrix4.IDENTITY);
 }
 
-/** Invert mouse-wheel zoom (scroll up zooms out). Pinch zoom stays as Cesium default. */
-export function invertScrollZoom(viewer) {
+/** Move the camera toward/away from the terrain point under the cursor. */
+function zoomTowardCursor(viewer, signedAmount, windowPosition, scratchDir) {
+  const camera = viewer.camera;
+  const scene = viewer.scene;
+  const sscc = scene.screenSpaceCameraController;
+
+  let focus = scene.pickPosition(windowPosition);
+  if (!Cesium.defined(focus)) {
+    const ray = camera.getPickRay(windowPosition);
+    if (Cesium.defined(ray)) focus = scene.globe.pick(ray, scene);
+  }
+
+  if (!Cesium.defined(focus)) {
+    if (signedAmount > 0) camera.zoomIn(signedAmount);
+    else camera.zoomOut(-signedAmount);
+    return;
+  }
+
+  Cesium.Cartesian3.subtract(focus, camera.positionWC, scratchDir);
+  const distance = Cesium.Cartesian3.magnitude(scratchDir);
+  if (!(distance > 1e-3)) return;
+  Cesium.Cartesian3.normalize(scratchDir, scratchDir);
+
+  let amount = signedAmount;
+  if (amount > 0) {
+    // Don't punch through the surface / min zoom distance
+    amount = Math.min(amount, Math.max(0, distance - sscc.minimumZoomDistance));
+  } else {
+    const height = camera.positionCartographic?.height ?? 0;
+    const room = sscc.maximumZoomDistance - height;
+    if (room <= 0) return;
+    amount = -Math.min(-amount, room);
+  }
+  if (amount === 0) return;
+
+  // Move along the pick ray so the focus point stays under the cursor
+  camera.move(scratchDir, amount);
+}
+
+/**
+ * Cursor-anchored wheel zoom. Scroll up zooms in, scroll down zooms out.
+ * Pinch zoom stays as Cesium default. Optional onAfterZoom receives
+ * { windowPosition, zoomingIn, height } after each step.
+ */
+export function installCursorZoom(viewer, hooks = {}) {
   const controller = viewer.scene.screenSpaceCameraController;
   controller.zoomEventTypes = [Cesium.CameraEventType.PINCH];
+  const win = new Cesium.Cartesian2();
+  const dir = new Cesium.Cartesian3();
 
   viewer.canvas.addEventListener(
     "wheel",
     (e) => {
       if (!controller.enableInputs || !controller.enableZoom) return;
+      if (hooks.shouldHandle && !hooks.shouldHandle()) return;
       e.preventDefault();
+
       const height = Math.max(viewer.camera.positionCartographic.height, 200);
       const amount = Math.min(height * 0.35, Math.abs(e.deltaY) * height * 0.0025);
-      // Default Cesium: scroll up (deltaY < 0) zooms in — reverse that
-      if (e.deltaY < 0) viewer.camera.zoomOut(amount);
-      else viewer.camera.zoomIn(amount);
+      // Natural: scroll up (deltaY < 0) zooms in
+      const zoomingIn = e.deltaY < 0;
+
+      const rect = viewer.canvas.getBoundingClientRect();
+      win.x = e.clientX - rect.left;
+      win.y = e.clientY - rect.top;
+
+      zoomTowardCursor(viewer, zoomingIn ? amount : -amount, win, dir);
       viewer.scene.requestRender();
+
+      const h = viewer.camera.positionCartographic?.height ?? height;
+      hooks.onAfterZoom?.({
+        windowPosition: Cesium.Cartesian2.clone(win),
+        zoomingIn,
+        height: h,
+      });
     },
     { passive: false }
   );

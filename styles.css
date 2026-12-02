@@ -63,6 +63,9 @@ button { font: inherit; color: inherit; }
   font-weight: 500;
   letter-spacing: 0;
 }
+.readout-value .unit[hidden] {
+  display: none;
+}
 .readout-value .unit sup {
   font-size: 0.55em;
   top: -0.55em;
@@ -75,6 +78,17 @@ button { font: inherit; color: inherit; }
   color: rgba(255, 255, 255, 0.45);
   max-width: min(42vw, 280px);
   line-height: 1.3;
+}
+/* Focused glacier: name replaces area; meta shows id + elevation */
+.readout.is-focus .readout-value {
+  font-size: clamp(1.55rem, 3.8vw, 2.55rem);
+  max-width: min(68vw, 520px);
+  line-height: 1.05;
+}
+.readout.is-focus .readout-meta {
+  text-transform: none;
+  letter-spacing: 0.04em;
+  font-variant-numeric: tabular-nums;
 }
 .readout-year {
   margin-top: 4px;
@@ -262,7 +276,7 @@ body.intro-done .credit {
   z-index: 6;
   left: 24px;
   right: 24px;
-  bottom: 30px;
+  bottom: 36px;
   display: grid;
   grid-template-columns: 40px 1fr;
   column-gap: 14px;
@@ -284,7 +298,7 @@ body.intro-done .credit {
 
 .track {
   position: relative;
-  height: 30px;
+  height: 64px;
   cursor: ew-resize;
   touch-action: none;
   outline: none;
@@ -296,17 +310,17 @@ body.intro-done .credit {
   right: 0;
   top: 0;
   width: 100%;
-  height: 22px;
+  height: 52px;
   border-radius: 3px;
   pointer-events: none;
 }
-.eras { position: absolute; left: 0; right: 0; top: 24px; height: 6px; }
+.eras { position: absolute; left: 0; right: 0; top: 54px; height: 6px; }
 .era { position: absolute; top: 0; height: 100%; border-radius: 1px; }
 .era + .era { box-shadow: -2px 0 0 #0d0f12; }
 .ticks { position: absolute; inset: 0; pointer-events: none; }
 .tick {
   position: absolute;
-  top: 34px;
+  top: 66px;
   transform: translateX(-50%);
   appearance: none;
   border: none;
@@ -330,16 +344,16 @@ body.intro-done .credit {
 .tick:hover { color: var(--text); }
 .cursor {
   position: absolute;
-  top: -8px;
-  bottom: -2px;
-  width: 2px;
-  margin-left: -1px;
+  top: -10px;
+  bottom: -4px;
+  width: 3px;
+  margin-left: -1.5px;
   background: #fff;
   pointer-events: none;
 }
 .cursor span {
   position: absolute;
-  top: -20px;
+  top: -22px;
   left: 50%;
   transform: translateX(-50%);
   font-size: 0.72rem;
@@ -349,7 +363,7 @@ body.intro-done .credit {
 }
 .tip {
   position: absolute;
-  bottom: 40px;
+  bottom: 76px;
   transform: translateX(-50%);
   display: flex;
   flex-direction: column;

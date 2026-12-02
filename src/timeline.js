@@ -1,6 +1,7 @@
 // Timeline rail: miniature mass-balance "mountain", era legend bands, epoch ticks,
 // a draggable cursor, play/pause, and the kinetic readout above it.
 import { ERA_COLORS } from "./raster.js";
+import { displayName } from "./names.js";
 
 export const T0 = 1850;
 export const T1 = 2026;
@@ -9,12 +10,15 @@ const MB_FROM = 1915; // continuous multi-glacier record (Silvretta, Clariden, A
 const ease = (t) => t * t * (3 - 2 * t);
 const clamp01 = (t) => Math.max(0, Math.min(1, t));
 const fmt = (n) => Math.round(n).toLocaleString("en-US");
-/** Glacier areas span ~0.01–76 km²; keep enough decimals to stay meaningful. */
-const fmtGlacierArea = (n) => {
-  if (n >= 10) return Math.round(n).toLocaleString("en-US");
-  if (n >= 1) return n.toLocaleString("en-US", { maximumFractionDigits: 1, minimumFractionDigits: 1 });
-  return n.toLocaleString("en-US", { maximumFractionDigits: 2, minimumFractionDigits: 2 });
-};
+
+function elevText(maslMin, maslMax) {
+  const lo = maslMin != null ? Math.round(Number(maslMin)) : null;
+  const hi = maslMax != null ? Math.round(Number(maslMax)) : null;
+  if (lo != null && hi != null && lo !== hi) return `${fmt(lo)}–${fmt(hi)} m`;
+  if (lo != null) return `${fmt(lo)} m`;
+  if (hi != null) return `${fmt(hi)} m`;
+  return "";
+}
 
 function mixRgb(a, b, t) {
   return a.map((v, i) => Math.round(v + (b[i] - v) * t));
@@ -45,7 +49,7 @@ export class Timeline {
     this.onChange = onChange;
     this.year = 2023;
     this.playing = null;
-    /** @type {{ name: string, sgi: string, areaKm2: number } | null} */
+    /** @type {{ name: string, sgi: string, maslMin: number|null, maslMax: number|null } | null} */
     this.focus = null;
     this.areas = epochYears.map((y) => stats.area_km2[String(y)]);
     this.mb = new Map(stats.massbalance.series.map(([y, b, n]) => [y, { b, n }]));
@@ -57,7 +61,9 @@ export class Timeline {
     this.chart = document.getElementById("mbChart");
     this.playBtn = document.getElementById("play");
     this.playIcon = document.getElementById("playIcon");
+    this.readout = document.querySelector(".readout");
     this.roArea = document.getElementById("roArea");
+    this.roUnit = document.querySelector(".readout-value .unit");
     this.roMeta = document.getElementById("roMeta");
     this.roYear = document.getElementById("roYear");
 
@@ -132,7 +138,7 @@ export class Timeline {
 
     const mid = H * 0.5;
     // keep the silhouette inside the chart band (eras sit just below)
-    const amp = H * 0.4;
+    const amp = H * 0.44;
     const xOf = (y) => (y - 0.5 - T0) * pxPerYear;
     const yOf = (b) => mid - (b / maxAbs) * amp;
 
@@ -278,15 +284,18 @@ export class Timeline {
     return { eras, ice };
   }
 
-  /** Show one glacier's SGI2023 area in the kinetic readout, or null for national total. */
+  /** Focus one glacier in the kinetic readout (name + id/elev), or null for national total. */
   setFocus(info) {
     this.focus = info
       ? {
-          name: String(info.name || "Unnamed glacier"),
+          name: displayName(info.name || "Unnamed glacier"),
           sgi: String(info.sgi || ""),
-          areaKm2: Number(info.areaKm2) || 0,
+          maslMin: info.maslMin ?? info.masl_min ?? null,
+          maslMax: info.maslMax ?? info.masl_max ?? null,
         }
       : null;
+    this.readout?.classList.toggle("is-focus", !!this.focus);
+    if (this.roUnit) this.roUnit.hidden = !!this.focus;
     this.updateReadout();
   }
 
@@ -294,11 +303,11 @@ export class Timeline {
     const y = this.year;
     if (this.roYear) this.roYear.textContent = Math.round(y);
     if (this.focus) {
-      if (this.roArea) this.roArea.textContent = fmtGlacierArea(this.focus.areaKm2);
+      if (this.roArea) this.roArea.textContent = this.focus.name;
       if (this.roMeta) {
-        this.roMeta.textContent = this.focus.sgi
-          ? `${this.focus.name} · ${this.focus.sgi}`
-          : this.focus.name;
+        const elev = elevText(this.focus.maslMin, this.focus.maslMax);
+        const parts = [this.focus.sgi, elev].filter(Boolean);
+        this.roMeta.textContent = parts.join(" · ") || "—";
       }
       return;
     }

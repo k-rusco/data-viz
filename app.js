@@ -5,15 +5,16 @@ import { addRetreat } from "./src/retreat.js";
 import { createThinning } from "./src/thinning.js";
 import { Timeline } from "./src/timeline.js";
 import { Intro, buildIntro } from "./src/story.js";
-import { VIEWS, setView, invertScrollZoom, createOrbitController } from "./src/views.js";
+import { VIEWS, setView, installCursorZoom, createOrbitController } from "./src/views.js";
 import { installGlacierNames } from "./src/names.js";
 
 const EPOCH_YEARS = [1850, 1931, 1973, 2010, 2016, 2023];
 const ERA_MAX_ALPHA = 0.82;
 const ICE_MAX_ALPHA = 0.9;
-const NEARBY_DIM = 0.1;
 /** Camera height (m) above which a focused glacier selection is cleared. */
 const FOCUS_CLEAR_HEIGHT = 140000;
+/** Camera height (m) at/below which zooming into a glacier selects it. */
+const FOCUS_ENTER_HEIGHT = 25500;
 
 const canDecompress = typeof DecompressionStream === "function";
 
@@ -150,7 +151,6 @@ async function createViewer() {
   scene.verticalExaggeration = 1.3;
   scene.postProcessStages.fxaa.enabled = true;
   viewer.cesiumWidget.creditContainer.style.display = "none";
-  invertScrollZoom(viewer);
   return viewer;
 }
 
@@ -211,7 +211,7 @@ async function main() {
   let icePick = null;
   let iceBySgi = new Map();
   let glacierNames = null;
-  /** sgi → { name, areaKm2 } from SGI2023 inventory */
+  /** sgi → { name, areaKm2, masl_min, masl_max } from SGI2023 inventory */
   let glacierMeta = new Map();
   let placesDs = null;
   let placeBaseColors = new Map();
@@ -253,18 +253,29 @@ async function main() {
     return p?.getValue?.() ?? p;
   }
 
+  function focusPayload(sgi, entity) {
+    const meta = glacierMeta.get(String(sgi));
+    const name =
+      meta?.name ||
+      prop(entity, "name") ||
+      glacierNames?.bySgi.get(sgi)?.entity?.properties?.name?.getValue?.() ||
+      "Unnamed glacier";
+    return {
+      name,
+      sgi,
+      maslMin: meta?.masl_min ?? prop(entity, "masl_min") ?? null,
+      maslMax: meta?.masl_max ?? prop(entity, "masl_max") ?? null,
+    };
+  }
+
   function focusGlacier(sgi, picked) {
     const entity = resolveFocusEntity(sgi, picked);
     if (!entity) return;
     focusedSgi = sgi;
     focusSettleHeight = null;
-    const meta = glacierMeta.get(String(sgi));
-    const name = meta?.name || prop(entity, "name") || glacierNames?.bySgi.get(sgi)?.entity?.properties?.name?.getValue?.() || "Unnamed glacier";
-    const areaKm2 = meta?.areaKm2 ?? (Number(prop(entity, "area_km2")) || 0);
-    timeline?.setFocus({ name, sgi, areaKm2 });
-    glacierNames?.select(sgi);
-    glacierNames?.setNearbyOpacity(NEARBY_DIM);
-    setPlacesOpacity(NEARBY_DIM);
+    timeline?.setFocus(focusPayload(sgi, entity));
+    glacierNames?.select(sgi); // fades every floating name out
+    setPlacesOpacity(0);
     render.kick();
     orbit.focusEntity(entity).then((ok) => {
       if (focusedSgi !== sgi) return;
@@ -388,11 +399,9 @@ async function main() {
     chip.addEventListener("click", () => setLayer(chip.dataset.layer, !on[chip.dataset.layer]))
   );
 
-  const handler = new Cesium.ScreenSpaceEventHandler(viewer.scene.canvas);
-  handler.setInputAction((m) => {
-    if (intro.active) return;
+  function pickGlacierAt(windowPosition) {
     // Prefer glacier polygons / labels; drill in case a billboard sits above the pick target
-    const hits = viewer.scene.drillPick(m.position, 8) || [];
+    const hits = viewer.scene.drillPick(windowPosition, 8) || [];
     let ent = null;
     for (const h of hits) {
       const id = h?.id;
@@ -402,13 +411,32 @@ async function main() {
       }
     }
     if (!ent) {
-      const top = viewer.scene.pick(m.position);
+      const top = viewer.scene.pick(windowPosition);
       ent = top?.id;
     }
     const sgi = ent?.properties?.sgi_id?.getValue?.() ?? ent?.properties?.sgi_id;
-    if (sgi) focusGlacier(String(sgi), ent);
+    if (!sgi) return null;
+    return { sgi: String(sgi), ent };
+  }
+
+  const handler = new Cesium.ScreenSpaceEventHandler(viewer.scene.canvas);
+  handler.setInputAction((m) => {
+    if (intro.active) return;
+    const hit = pickGlacierAt(m.position);
+    if (hit) focusGlacier(hit.sgi, hit.ent);
     else clearGlacierFocus();
   }, Cesium.ScreenSpaceEventType.LEFT_CLICK);
+
+  // Scroll up zooms in toward the cursor; deep zoom on a glacier selects it
+  installCursorZoom(viewer, {
+    shouldHandle: () => !intro.active,
+    onAfterZoom({ windowPosition, zoomingIn, height }) {
+      if (!zoomingIn || height > FOCUS_ENTER_HEIGHT) return;
+      const hit = pickGlacierAt(windowPosition);
+      if (!hit || hit.sgi === focusedSgi) return;
+      focusGlacier(hit.sgi, hit.ent);
+    },
+  });
 
   // Zooming back out clears focus so nearby labels return to full opacity
   viewer.camera.changed.addEventListener(() => {
@@ -446,20 +474,23 @@ async function main() {
 
       thinning = createThinning(viewer, thinGeo);
 
-      const elevBySgi = new Map();
       glacierMeta = new Map();
       for (const f of iceGeo.features || []) {
         const p = f.properties || {};
         if (!p.sgi_id) continue;
         const id = String(p.sgi_id);
-        elevBySgi.set(id, { masl_min: p.masl_min, masl_max: p.masl_max });
-        glacierMeta.set(id, { name: p.name || "Unnamed glacier", areaKm2: Number(p.area_km2) || 0 });
+        glacierMeta.set(id, {
+          name: p.name || "Unnamed glacier",
+          areaKm2: Number(p.area_km2) || 0,
+          masl_min: p.masl_min ?? null,
+          masl_max: p.masl_max ?? null,
+        });
       }
-      glacierNames = installGlacierNames(labels, elevBySgi);
+      glacierNames = installGlacierNames(labels, { requestRender: () => render.kick() });
       // If the user already clicked before ice metadata finished loading, refresh the readout
       if (focusedSgi && glacierMeta.has(focusedSgi)) {
-        const m = glacierMeta.get(focusedSgi);
-        timeline?.setFocus({ name: m.name, sgi: focusedSgi, areaKm2: m.areaKm2 });
+        timeline?.setFocus(focusPayload(focusedSgi, iceBySgi.get(focusedSgi)));
+        glacierNames.select(focusedSgi);
       }
 
       placesDs = places;

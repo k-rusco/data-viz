@@ -3,8 +3,7 @@
 // (same visual language as the tongue-retreat km headlines).
 
 const FONT = '"Avenir Next", "Segoe UI", sans-serif';
-const ID_COLOR = "#707070";
-const ELEV_COLOR = "#707070";
+const FADE_MS = 280;
 
 /** Short label: drop the "/ parent system" suffix used for tributaries. */
 export function displayName(name) {
@@ -13,46 +12,23 @@ export function displayName(name) {
   return i >= 0 ? String(name).slice(0, i) : String(name);
 }
 
-function elevText(meta) {
-  if (!meta) return "";
-  const lo = meta.masl_min;
-  const hi = meta.masl_max;
-  if (lo != null && hi != null) return `${lo}–${hi} m`;
-  if (lo != null) return `${lo} m`;
-  if (hi != null) return `${hi} m`;
-  return "";
-}
-
 /**
- * Canvas title: name + smaller grey id on one line, elevation underneath.
+ * Canvas title: glacier name only.
  * @param {'major'|'minor'|'selected'} tier
- * @param {{ sgi?: string, masl_min?: number, masl_max?: number }} [meta]
  */
-export function nameTitleImage(name, tier = "major", meta = {}) {
+export function nameTitleImage(name, tier = "major") {
   const text = displayName(name);
-  const id = meta.sgi ? String(meta.sgi) : "";
-  const elev = elevText(meta);
   const nameSize = tier === "selected" ? 48 : tier === "major" ? 40 : 26;
-  const idSize = Math.round(nameSize * 0.48);
-  const elevSize = Math.round(nameSize * 0.42);
   const padX = 18;
-  const padY = 16;
-  const gapId = 10;
-  const gapElev = 4;
+  const padY = 14;
   const dpr = 2;
 
   const measure = document.createElement("canvas").getContext("2d");
   measure.font = `700 ${nameSize}px ${FONT}`;
   const nameW = Math.ceil(measure.measureText(text).width);
-  measure.font = `500 ${idSize}px ${FONT}`;
-  const idW = id ? Math.ceil(measure.measureText(id).width) : 0;
-  measure.font = `500 ${elevSize}px ${FONT}`;
-  const elevW = elev ? Math.ceil(measure.measureText(elev).width) : 0;
 
-  const line1W = nameW + (id ? gapId + idW : 0);
-  const W = Math.max(line1W, elevW) + padX * 2;
-  const line2H = elev ? elevSize + gapElev : 0;
-  const H = nameSize + line2H + padY * 2;
+  const W = nameW + padX * 2;
+  const H = nameSize + padY * 2;
 
   const c = document.createElement("canvas");
   c.width = W * dpr;
@@ -65,28 +41,9 @@ export function nameTitleImage(name, tier = "major", meta = {}) {
   g.shadowOffsetY = 3;
   g.textAlign = "center";
   g.textBaseline = "middle";
-
-  const cx = W / 2;
-  const nameY = padY + nameSize / 2;
-  const line1X = cx - line1W / 2;
-
   g.fillStyle = "#ffffff";
   g.font = `700 ${nameSize}px ${FONT}`;
-  g.textAlign = "left";
-  g.fillText(text, line1X, nameY);
-
-  if (id) {
-    g.fillStyle = ID_COLOR;
-    g.font = `500 ${idSize}px ${FONT}`;
-    g.fillText(id, line1X + nameW + gapId, nameY + (nameSize - idSize) * 0.12);
-  }
-
-  if (elev) {
-    g.textAlign = "center";
-    g.fillStyle = ELEV_COLOR;
-    g.font = `500 ${elevSize}px ${FONT}`;
-    g.fillText(elev, cx, padY + nameSize + gapElev + elevSize / 2);
-  }
+  g.fillText(text, W / 2, H / 2);
 
   return { canvas: c, width: W, height: H };
 }
@@ -142,35 +99,62 @@ function billboardOpts(img) {
 /**
  * Style glacier-label entities as name-title billboards and return a selection controller.
  * @param {Cesium.GeoJsonDataSource} labelsDs
- * @param {Map<string, { masl_min?: number, masl_max?: number }>} [elevBySgi]
+ * @param {{ requestRender?: () => void }} [opts]
  */
-export function installGlacierNames(labelsDs, elevBySgi = new Map()) {
+export function installGlacierNames(labelsDs, opts = {}) {
+  const requestRender = opts.requestRender || (() => {});
   const entities = [...labelsDs.entities.values];
   const baseTier = classifyNameTier(entities);
   const bySgi = new Map();
   let selected = null;
-  let nearbyAlpha = 1;
+  let alpha = 1;
+  let targetAlpha = 1;
+  let fadeFrom = 1;
+  let fadeStart = 0;
+  let fadeRaf = null;
 
   function paint(entity, tier) {
     const name = entity.properties?.name?.getValue?.() ?? entity.name;
-    const sgi = entity.properties?.sgi_id?.getValue?.();
     if (!name) {
       entity.show = false;
       return;
     }
-    const elev = (sgi && elevBySgi.get(String(sgi))) || {};
-    const img = nameTitleImage(name, tier, { sgi: sgi ? String(sgi) : "", ...elev });
+    const img = nameTitleImage(name, tier);
     entity.point = undefined;
     entity.label = undefined;
     entity.billboard = new Cesium.BillboardGraphics(billboardOpts(img));
   }
 
   function applyAlpha() {
-    for (const [sgi, { entity }] of bySgi) {
+    const color = Cesium.Color.WHITE.withAlpha(alpha);
+    for (const { entity } of bySgi.values()) {
       if (!entity.billboard) continue;
-      const a = selected && sgi !== selected ? nearbyAlpha : 1;
-      entity.billboard.color = Cesium.Color.WHITE.withAlpha(a);
+      entity.billboard.color = color;
     }
+    requestRender();
+  }
+
+  function tickFade(now) {
+    const t = Math.min(1, (now - fadeStart) / FADE_MS);
+    // ease-out cubic
+    const k = 1 - (1 - t) ** 3;
+    alpha = fadeFrom + (targetAlpha - fadeFrom) * k;
+    applyAlpha();
+    if (t < 1) {
+      fadeRaf = requestAnimationFrame(tickFade);
+    } else {
+      alpha = targetAlpha;
+      applyAlpha();
+      fadeRaf = null;
+    }
+  }
+
+  function animateAlpha(next) {
+    targetAlpha = Math.max(0, Math.min(1, next));
+    fadeFrom = alpha;
+    fadeStart = performance.now();
+    if (fadeRaf) cancelAnimationFrame(fadeRaf);
+    fadeRaf = requestAnimationFrame(tickFade);
   }
 
   for (const e of entities) {
@@ -184,24 +168,23 @@ export function installGlacierNames(labelsDs, elevBySgi = new Map()) {
   return {
     bySgi,
     select(sgi) {
-      if (selected && selected !== sgi && bySgi.has(selected)) {
-        const prev = bySgi.get(selected);
-        paint(prev.entity, prev.tier);
-      }
       selected = sgi || null;
-      if (selected && bySgi.has(selected)) {
-        paint(bySgi.get(selected).entity, "selected");
-      }
-      applyAlpha();
+      // Focus: every floating name fades out. Clear restores them.
+      animateAlpha(selected ? 0 : 1);
     },
     clear() {
-      this.select(null);
-      this.setNearbyOpacity(1);
+      selected = null;
+      animateAlpha(1);
     },
-    /** Dim non-selected glacier labels (1 = full, 0.1 = 10%). */
-    setNearbyOpacity(alpha) {
-      nearbyAlpha = Math.max(0, Math.min(1, alpha));
-      applyAlpha();
+    /** Instant or animated opacity for all glacier name labels (1 = full, 0 = hidden). */
+    setNearbyOpacity(next, { animate = true } = {}) {
+      if (animate) animateAlpha(next);
+      else {
+        if (fadeRaf) cancelAnimationFrame(fadeRaf);
+        fadeRaf = null;
+        alpha = targetAlpha = Math.max(0, Math.min(1, next));
+        applyAlpha();
+      }
     },
   };
 }
