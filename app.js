@@ -211,6 +211,8 @@ async function main() {
   let icePick = null;
   let iceBySgi = new Map();
   let glacierNames = null;
+  /** sgi → { name, areaKm2 } from SGI2023 inventory */
+  let glacierMeta = new Map();
   let placesDs = null;
   let placeBaseColors = new Map();
   let focusedSgi = null;
@@ -237,6 +239,7 @@ async function main() {
     focusSettleHeight = null;
     glacierNames?.clear();
     setPlacesOpacity(1);
+    timeline?.setFocus(null);
     render.kick();
   }
 
@@ -245,11 +248,20 @@ async function main() {
     return iceBySgi.get(String(sgi)) || glacierNames?.bySgi.get(sgi)?.entity || picked;
   }
 
+  function prop(entity, key) {
+    const p = entity?.properties?.[key];
+    return p?.getValue?.() ?? p;
+  }
+
   function focusGlacier(sgi, picked) {
     const entity = resolveFocusEntity(sgi, picked);
     if (!entity) return;
     focusedSgi = sgi;
     focusSettleHeight = null;
+    const meta = glacierMeta.get(String(sgi));
+    const name = meta?.name || prop(entity, "name") || glacierNames?.bySgi.get(sgi)?.entity?.properties?.name?.getValue?.() || "Unnamed glacier";
+    const areaKm2 = meta?.areaKm2 ?? (Number(prop(entity, "area_km2")) || 0);
+    timeline?.setFocus({ name, sgi, areaKm2 });
     glacierNames?.select(sgi);
     glacierNames?.setNearbyOpacity(NEARBY_DIM);
     setPlacesOpacity(NEARBY_DIM);
@@ -435,12 +447,20 @@ async function main() {
       thinning = createThinning(viewer, thinGeo);
 
       const elevBySgi = new Map();
+      glacierMeta = new Map();
       for (const f of iceGeo.features || []) {
         const p = f.properties || {};
         if (!p.sgi_id) continue;
-        elevBySgi.set(String(p.sgi_id), { masl_min: p.masl_min, masl_max: p.masl_max });
+        const id = String(p.sgi_id);
+        elevBySgi.set(id, { masl_min: p.masl_min, masl_max: p.masl_max });
+        glacierMeta.set(id, { name: p.name || "Unnamed glacier", areaKm2: Number(p.area_km2) || 0 });
       }
       glacierNames = installGlacierNames(labels, elevBySgi);
+      // If the user already clicked before ice metadata finished loading, refresh the readout
+      if (focusedSgi && glacierMeta.has(focusedSgi)) {
+        const m = glacierMeta.get(focusedSgi);
+        timeline?.setFocus({ name: m.name, sgi: focusedSgi, areaKm2: m.areaKm2 });
+      }
 
       placesDs = places;
       placeBaseColors = new Map();

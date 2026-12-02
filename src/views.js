@@ -64,6 +64,11 @@ export function invertScrollZoom(viewer) {
   );
 }
 
+/** Focus framing: higher pitch (Y) + closer range (X); heading (Z) stays as-is. */
+const FOCUS_PITCH_DEG = -60;
+const FOCUS_RANGE_MULT = 3.3;
+const FOCUS_RANGE_MIN = 7000;
+
 /**
  * Fly to a glacier polygon, then slowly orbit until the user takes over.
  * @returns {{ focusEntity: (entity) => Promise<void>, stop: () => void }}
@@ -98,7 +103,7 @@ export function createOrbitController(viewer, { onTick } = {}) {
   }
 
   function startOrbit(center, range, gen) {
-    const pitch = Cesium.Math.toRadians(-34);
+    const pitch = Cesium.Math.toRadians(FOCUS_PITCH_DEG);
     let h = viewer.camera.heading;
     const p = pitch;
     const r = Cesium.Cartesian3.distance(viewer.camera.positionWC, center) || range;
@@ -138,9 +143,9 @@ export function createOrbitController(viewer, { onTick } = {}) {
     const gen = ++generation;
 
     const radius = Math.max(sphere.radius, 500);
-    // Keep a generous standoff so small glaciers aren't framed too tightly
-    const range = Math.min(Math.max(radius * 4.5, 9000), 100000);
-    const pitch = Cesium.Math.toRadians(-34);
+    // Closer on the approach axis (X); leave lateral heading (Z) as-is
+    const range = Math.min(Math.max(radius * FOCUS_RANGE_MULT, FOCUS_RANGE_MIN), 100000);
+    const pitch = Cesium.Math.toRadians(FOCUS_PITCH_DEG);
     const heading = viewer.camera.heading;
 
     await new Promise((resolve) => {

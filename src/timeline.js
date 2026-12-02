@@ -9,6 +9,12 @@ const MB_FROM = 1915; // continuous multi-glacier record (Silvretta, Clariden, A
 const ease = (t) => t * t * (3 - 2 * t);
 const clamp01 = (t) => Math.max(0, Math.min(1, t));
 const fmt = (n) => Math.round(n).toLocaleString("en-US");
+/** Glacier areas span ~0.01–76 km²; keep enough decimals to stay meaningful. */
+const fmtGlacierArea = (n) => {
+  if (n >= 10) return Math.round(n).toLocaleString("en-US");
+  if (n >= 1) return n.toLocaleString("en-US", { maximumFractionDigits: 1, minimumFractionDigits: 1 });
+  return n.toLocaleString("en-US", { maximumFractionDigits: 2, minimumFractionDigits: 2 });
+};
 
 function mixRgb(a, b, t) {
   return a.map((v, i) => Math.round(v + (b[i] - v) * t));
@@ -39,6 +45,8 @@ export class Timeline {
     this.onChange = onChange;
     this.year = 2023;
     this.playing = null;
+    /** @type {{ name: string, sgi: string, areaKm2: number } | null} */
+    this.focus = null;
     this.areas = epochYears.map((y) => stats.area_km2[String(y)]);
     this.mb = new Map(stats.massbalance.series.map(([y, b, n]) => [y, { b, n }]));
 
@@ -49,6 +57,9 @@ export class Timeline {
     this.chart = document.getElementById("mbChart");
     this.playBtn = document.getElementById("play");
     this.playIcon = document.getElementById("playIcon");
+    this.roArea = document.getElementById("roArea");
+    this.roMeta = document.getElementById("roMeta");
+    this.roYear = document.getElementById("roYear");
 
     this.buildBands();
     this.drawMountain();
@@ -267,6 +278,34 @@ export class Timeline {
     return { eras, ice };
   }
 
+  /** Show one glacier's SGI2023 area in the kinetic readout, or null for national total. */
+  setFocus(info) {
+    this.focus = info
+      ? {
+          name: String(info.name || "Unnamed glacier"),
+          sgi: String(info.sgi || ""),
+          areaKm2: Number(info.areaKm2) || 0,
+        }
+      : null;
+    this.updateReadout();
+  }
+
+  updateReadout() {
+    const y = this.year;
+    if (this.roYear) this.roYear.textContent = Math.round(y);
+    if (this.focus) {
+      if (this.roArea) this.roArea.textContent = fmtGlacierArea(this.focus.areaKm2);
+      if (this.roMeta) {
+        this.roMeta.textContent = this.focus.sgi
+          ? `${this.focus.name} · ${this.focus.sgi}`
+          : this.focus.name;
+      }
+      return;
+    }
+    if (this.roArea) this.roArea.textContent = fmt(this.areaAt(y));
+    if (this.roMeta) this.roMeta.textContent = "TOTAL AREA";
+  }
+
   set(year) {
     this.year = Math.max(T0, Math.min(T1, year));
     const y = this.year;
@@ -275,9 +314,7 @@ export class Timeline {
     this.cursorLabel.textContent = Math.round(y);
     this.track.setAttribute("aria-valuenow", Math.round(y));
 
-    const area = this.areaAt(y);
-    document.getElementById("roYear").textContent = Math.round(y);
-    document.getElementById("roArea").textContent = fmt(area);
+    this.updateReadout();
 
     this.onChange?.(y, this.weights(y));
   }
