@@ -6,6 +6,6 @@
   "scripts": {
     "start": "python3 -m http.server 5173",
     "serve": "python3 -m http.server 5173",
-    "build:data": ".venv/bin/python -I scripts/build_data.py"
+    "build:data": ".venv/bin/python -I scripts/build_data.py && python3 -I scripts/pack_epochs.py"
   }
 }

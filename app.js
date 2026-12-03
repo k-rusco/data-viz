@@ -1,50 +1,16 @@
 /* global Cesium */
-import { PolygonSet, SWISS_RECT_DEG, addRetreatLayers, addIcePresentLayers } from "./src/raster.js";
-import { loadIcePickTargets } from "./src/ice.js";
+import { SWISS_RECT_DEG, addRetreatLayers } from "./src/raster.js";
 import { addRetreat } from "./src/retreat.js";
-import { createThinning } from "./src/thinning.js";
+import { createFocus } from "./src/focus.js";
+import { createLandText } from "./src/landtext.js";
 import { Timeline } from "./src/timeline.js";
-import { Intro, buildIntro } from "./src/story.js";
-import { VIEWS, setView, installCursorZoom, createOrbitController } from "./src/views.js";
-import { installGlacierNames } from "./src/names.js";
+import { VIEWS, setView, viewKeyForSgi } from "./src/views.js";
+import { CameraDirector } from "./src/camera.js";
 
 const EPOCH_YEARS = [1850, 1931, 1973, 2010, 2016, 2023];
-const ERA_MAX_ALPHA = 0.82;
-const ICE_MAX_ALPHA = 0.9;
-/** Camera height (m) above which a focused glacier selection is cleared. */
-const FOCUS_CLEAR_HEIGHT = 140000;
-/** Camera height (m) at/below which zooming into a glacier selects it. */
-const FOCUS_ENTER_HEIGHT = 25500;
-
-const canDecompress = typeof DecompressionStream === "function";
-
-function setStatus(msg) {
-  const el = document.getElementById("loadStatus");
-  if (el) el.textContent = msg;
-}
-
-/** Prefer precompressed .gz when the browser can inflate (cuts ~13 MB → ~4 MB on the wire). */
-async function fetchJson(path) {
-  if (canDecompress) {
-    try {
-      const gz = await fetch(`${path}.gz`);
-      if (gz.ok) {
-        const buf = await gz.arrayBuffer();
-        const magic = new Uint8Array(buf, 0, 2);
-        // Guard against SPA/proxy 200-HTML fallbacks that aren't actually gzip
-        if (magic[0] === 0x1f && magic[1] === 0x8b) {
-          const stream = new Response(buf).body.pipeThrough(new DecompressionStream("gzip"));
-          return await new Response(stream).json();
-        }
-      }
-    } catch (err) {
-      console.warn("[glaciers] gzip miss, using plain JSON:", path, err);
-    }
-  }
-  const r = await fetch(path);
-  if (!r.ok) throw new Error(`${path}: ${r.status}`);
-  return r.json();
-}
+const ERA_MAX_ALPHA = 0.88; // up close the era fill is a faint wash + contour (see raster.js)
+const GHOST_MAX_ALPHA = 0.9;
+const FOCUS_MAX_HEIGHT = 75000; // above this the view is regional/national: no single-glacier focus
 
 function solidImagery(css) {
   const c = document.createElement("canvas");
@@ -53,43 +19,6 @@ function solidImagery(css) {
   g.fillStyle = css;
   g.fillRect(0, 0, 4, 4);
   return new Cesium.SingleTileImageryProvider({ url: c.toDataURL("image/png"), tileWidth: 4, tileHeight: 4 });
-}
-
-/** On-demand rendering with a soft heartbeat while animated materials are visible. */
-function createRenderBus(viewer) {
-  const scene = viewer.scene;
-  scene.requestRenderMode = true;
-  scene.maximumRenderTimeChange = Infinity;
-
-  let heartbeat = null;
-  let wantBeat = false;
-
-  const kick = () => scene.requestRender();
-
-  const syncBeat = () => {
-    if (wantBeat && !heartbeat) {
-      heartbeat = setInterval(() => {
-        if (!document.hidden) kick();
-      }, 120); // ~8 fps — enough for ice shimmer / glow trails
-    } else if (!wantBeat && heartbeat) {
-      clearInterval(heartbeat);
-      heartbeat = null;
-    }
-  };
-
-  viewer.camera.changed.addEventListener(kick);
-  document.addEventListener("visibilitychange", () => {
-    if (!document.hidden) kick();
-  });
-
-  return {
-    kick,
-    setAnimated(on) {
-      wantBeat = !!on;
-      syncBeat();
-      if (on) kick();
-    },
-  };
 }
 
 async function createViewer() {
@@ -114,9 +43,8 @@ async function createViewer() {
     selectionIndicator: false,
     shadows: false,
     shouldAnimate: true,
-    requestRenderMode: true,
+    requestRenderMode: false,
     showRenderLoopErrors: false, // handled below with a graceful fallback
-    targetFrameRate: 30,
   });
 
   // Night-slate relief: swissALTI3D hillshade, darkened so ice and scars glow against it
@@ -124,21 +52,19 @@ async function createViewer() {
     new Cesium.UrlTemplateImageryProvider({
       url: "https://wmts.geo.admin.ch/1.0.0/ch.swisstopo.swissalti3d-reliefschattierung/default/current/3857/{z}/{x}/{y}.png",
       credit: "© swisstopo",
-      maximumLevel: 15,
+      maximumLevel: 16,
       rectangle: Cesium.Rectangle.fromDegrees(...SWISS_RECT_DEG),
     })
   );
-  relief.brightness = 0.42;
-  relief.contrast = 1.45;
+  relief.brightness = 0.5; // lighting now adds the large-scale shading
+  relief.contrast = 1.35;
   relief.gamma = 1.1;
   relief.saturation = 0.0;
 
   const scene = viewer.scene;
   scene.globe.depthTestAgainstTerrain = true;
   scene.globe.baseColor = Cesium.Color.fromCssColorString("#16181b");
-  // 2.0 is Cesium's default; 1.5 was forcing denser terrain meshes than we need
-  scene.globe.maximumScreenSpaceError = 2.0;
-  scene.globe.tileCacheSize = 100;
+  scene.globe.maximumScreenSpaceError = 2;
   scene.globe.showGroundAtmosphere = false;
   scene.fog.enabled = true;
   scene.fog.density = 0.00012;
@@ -148,13 +74,36 @@ async function createViewer() {
   scene.backgroundColor = Cesium.Color.fromCssColorString("#0d0f12");
   scene.screenSpaceCameraController.minimumZoomDistance = 300;
   scene.screenSpaceCameraController.maximumZoomDistance = 520000;
-  scene.verticalExaggeration = 1.3;
+  scene.verticalExaggeration = 1.5;
+
+  // Sun from the north-west (azimuth 315°, 38° up), like a classic relief map. With
+  // lighting on, every slope is shaded from the real terrain normals, the ice included:
+  // shadowed icefalls go deep blue, sunlit snowfields bright cyan. Fixed, not the real
+  // sun, so the shading is the same at any time of day.
+  const az = Cesium.Math.toRadians(315);
+  const el = Cesium.Math.toRadians(38);
+  const enu = Cesium.Transforms.eastNorthUpToFixedFrame(Cesium.Cartesian3.fromDegrees(8.2, 46.6));
+  const toSun = Cesium.Matrix4.multiplyByPointAsVector(
+    enu,
+    new Cesium.Cartesian3(Math.sin(az) * Math.cos(el), Math.cos(az) * Math.cos(el), Math.sin(el)),
+    new Cesium.Cartesian3()
+  );
+  scene.light = new Cesium.DirectionalLight({
+    direction: Cesium.Cartesian3.normalize(Cesium.Cartesian3.negate(toSun, toSun), toSun),
+    intensity: 2.6,
+  });
+  scene.globe.enableLighting = true;
+  scene.globe.dynamicAtmosphereLighting = false;
+  scene.globe.lightingFadeOutDistance = 1e8; // keep the relief shading at every zoom
+  scene.globe.lightingFadeInDistance = 2e8;
   scene.postProcessStages.fxaa.enabled = true;
   viewer.cesiumWidget.creditContainer.style.display = "none";
   return viewer;
 }
 
-function stylePlaceLabel(entity, { size = 12, fill = "#e8e6e1", weight = 600 } = {}) {
+// Labels appear by importance and distance (level of detail): big glaciers and
+// landmark peaks are named from far away, small ones only up close. Never all at once.
+function styleLabel(entity, { size = 12, fill = "#e8e6e1", weight = 600, far = 60000 } = {}) {
   const name = entity.properties?.name?.getValue?.() ?? entity.name;
   if (!name) {
     entity.show = false;
@@ -163,145 +112,56 @@ function stylePlaceLabel(entity, { size = 12, fill = "#e8e6e1", weight = 600 } =
   entity.billboard = undefined;
   entity.point = undefined;
   entity.label = new Cesium.LabelGraphics({
-    text: String(name),
+    text: String(name).split(" / ")[0],
     font: `${weight} ${size}px "Avenir Next", "Segoe UI", sans-serif`,
     fillColor: Cesium.Color.fromCssColorString(fill),
-    style: Cesium.LabelStyle.FILL,
-    showBackground: false,
-    outlineWidth: 0,
+    outlineColor: Cesium.Color.fromCssColorString("#0b0c0e"),
+    outlineWidth: 3,
+    style: Cesium.LabelStyle.FILL_AND_OUTLINE,
     verticalOrigin: Cesium.VerticalOrigin.BOTTOM,
     heightReference: Cesium.HeightReference.CLAMP_TO_GROUND,
     disableDepthTestDistance: Number.POSITIVE_INFINITY,
     pixelOffset: new Cesium.Cartesian2(0, -6),
-    scaleByDistance: new Cesium.NearFarScalar(5e3, 1.1, 8e4, 0.6),
-    translucencyByDistance: new Cesium.NearFarScalar(3.5e4, 1.0, 1.1e5, 0.0),
+    scaleByDistance: new Cesium.NearFarScalar(5e3, 1.08, far, 0.85),
+    distanceDisplayCondition: new Cesium.DistanceDisplayCondition(0, far),
+    translucencyByDistance: new Cesium.NearFarScalar(far * 0.7, 1.0, far, 0.0),
   });
 }
 
+const glacierLabelReach = (area) => (area >= 20 ? 90000 : area >= 5 ? 32000 : area >= 1.5 ? 16000 : 8000);
+
 async function main() {
-  setStatus("Connecting to Swiss terrain…");
-  const viewer = await createViewer();
-  const render = createRenderBus(viewer);
-  const orbit = createOrbitController(viewer, { onTick: () => render.kick() });
-  setView(viewer, "overview");
-  render.kick();
-
-  setStatus("Loading glacier inventories…");
-  // Critical path: stats + all epochs (needed for the scar intro). Ice geojson is deferred.
-  const [stats, ...epochRaw] = await Promise.all([
+  // start every download at once: data files in parallel with the 3D engine start-up
+  const fetchJson = (p) => fetch(p).then((r) => {
+    if (!r.ok) throw new Error(`${p}: ${r.status}`);
+    return r.json();
+  });
+  const dataP = Promise.all([
     fetchJson("./public/data/stats.json"),
-    ...EPOCH_YEARS.map((y) => fetchJson(`./public/data/epochs/sgi${y}.json`)),
+    fetchJson("./public/data/termini.geojson"),
+    fetchJson("./public/data/thinning.geojson"),
+    Cesium.GeoJsonDataSource.load("./public/data/glacier-labels.geojson"),
+    Cesium.GeoJsonDataSource.load("./public/data/places.geojson"),
   ]);
+  dataP.catch(() => {}); // surfaced by the await below
 
-  setStatus("Indexing glacier outlines…");
-  const epochs = new Map();
-  for (let i = 0; i < EPOCH_YEARS.length; i++) {
-    epochs.set(EPOCH_YEARS[i], new PolygonSet(epochRaw[i]));
-    // Yield every other inventory so the loading spinner keeps ticking
-    if (i % 2 === 1) await new Promise((r) => requestAnimationFrame(r));
-  }
+  const viewer = await createViewer();
+  setView(viewer, "overview");
 
-  setStatus("Painting the Alps…");
-  // Scars first, then ice present on top so early years cover uncovered land
-  const retreatLayers = addRetreatLayers(viewer, epochs);
-  const icePresent = addIcePresentLayers(viewer, epochs);
-  render.kick();
-
+  // outlines are fetched once (compact binary) and rasterised inside Web Workers
+  const retreatLayers = addRetreatLayers(viewer, EPOCH_YEARS, "./public/data/epochs.bin");
+  const [stats, termini, thinGeo, labelsDs, placesDs] = await dataP;
   let retreat = null;
-  let icePick = null;
-  let iceBySgi = new Map();
-  let glacierNames = null;
-  /** sgi → { name, areaKm2, masl_min, masl_max } from SGI2023 inventory */
-  let glacierMeta = new Map();
-  let placesDs = null;
-  let placeBaseColors = new Map();
-  let focusedSgi = null;
-  /** Camera height after focus settles; null while flying in (avoids clearing mid-flight). */
-  let focusSettleHeight = null;
-  let thinning = {
-    bySgi: new Map(),
-    setShown: async () => {},
-    setExaggeration: () => {},
-  };
-
-  function setPlacesOpacity(alpha) {
-    if (!placesDs) return;
-    for (const e of placesDs.entities.values) {
-      if (!e.label) continue;
-      const base = placeBaseColors.get(e) || Cesium.Color.fromCssColorString("#e8e6e1");
-      e.label.fillColor = base.withAlpha(alpha);
-    }
-  }
-
-  function clearGlacierFocus() {
-    if (!focusedSgi) return;
-    focusedSgi = null;
-    focusSettleHeight = null;
-    glacierNames?.clear();
-    setPlacesOpacity(1);
-    timeline?.setFocus(null);
-    render.kick();
-  }
-
-  function resolveFocusEntity(sgi, picked) {
-    if (picked?.polygon) return picked;
-    return iceBySgi.get(String(sgi)) || glacierNames?.bySgi.get(sgi)?.entity || picked;
-  }
-
-  function prop(entity, key) {
-    const p = entity?.properties?.[key];
-    return p?.getValue?.() ?? p;
-  }
-
-  function focusPayload(sgi, entity) {
-    const meta = glacierMeta.get(String(sgi));
-    const name =
-      meta?.name ||
-      prop(entity, "name") ||
-      glacierNames?.bySgi.get(sgi)?.entity?.properties?.name?.getValue?.() ||
-      "Unnamed glacier";
-    return {
-      name,
-      sgi,
-      maslMin: meta?.masl_min ?? prop(entity, "masl_min") ?? null,
-      maslMax: meta?.masl_max ?? prop(entity, "masl_max") ?? null,
-    };
-  }
-
-  function focusGlacier(sgi, picked) {
-    const entity = resolveFocusEntity(sgi, picked);
-    if (!entity) return;
-    focusedSgi = sgi;
-    focusSettleHeight = null;
-    timeline?.setFocus(focusPayload(sgi, entity));
-    glacierNames?.select(sgi); // fades every floating name out
-    setPlacesOpacity(0);
-    render.kick();
-    orbit.focusEntity(entity).then((ok) => {
-      if (focusedSgi !== sgi) return;
-      if (!ok) {
-        clearGlacierFocus();
-        return;
-      }
-      focusSettleHeight = viewer.camera.positionCartographic?.height ?? 0;
-      render.kick();
-    });
-  }
 
   // ---------- render-error recovery ----------
+  // If a shader fails on this GPU/browser, fall back to plain materials and keep rendering
+  // instead of freezing the scene. A repeated failure is most likely a lost WebGL context.
   let renderFailures = 0;
   viewer.scene.renderError.addEventListener((_scene, err) => {
     renderFailures++;
     console.error("[glaciers] render error", renderFailures, err);
     if (renderFailures === 1) {
-      retreat?.ds.entities.values.forEach((e) => {
-        if (e.polygon) return;
-        if (e.polyline) e.polyline.material = Cesium.Color.fromCssColorString("#ffb067");
-      });
-      setTimeout(() => {
-        viewer.useDefaultRenderLoop = true;
-        render.kick();
-      }, 50);
+      setTimeout(() => (viewer.useDefaultRenderLoop = true), 50);
     } else {
       const el = document.getElementById("loading");
       el.innerHTML = `<p style="color:#f5c9a8;max-width:360px;text-align:center">The 3D view stopped (WebGL error: ${
@@ -311,26 +171,57 @@ async function main() {
     }
   });
   viewer.scene.canvas.addEventListener("webglcontextlost", () => console.warn("[glaciers] WebGL context lost"));
+  retreat = addRetreat(viewer, termini, stats, EPOCH_YEARS);
+  const focus = createFocus(viewer, {
+    thinGeo,
+    outline: retreatLayers.outline,
+    eraSpots: retreatLayers.eraSpots,
+    retreat,
+    epochYears: EPOCH_YEARS,
+    stats,
+    landText: createLandText(viewer),
+  });
+
+  // glacier label points double as targets for the zoom magnet
+  const now = Cesium.JulianDate.now();
+  const magnetTargets = labelsDs.entities.values
+    .map((e) => {
+      const p = e.position?.getValue(now);
+      const area = e.properties?.area_km2?.getValue?.();
+      if (!p || !area) return null;
+      const c = Cesium.Cartographic.fromCartesian(p);
+      return { lon: Cesium.Math.toDegrees(c.longitude), lat: Cesium.Math.toDegrees(c.latitude), area };
+    })
+    .filter(Boolean);
+  labelsDs.entities.values.forEach((e) => {
+    const area = e.properties?.area_km2?.getValue?.() ?? 0;
+    styleLabel(e, { size: area >= 20 ? 12.5 : 11.5, fill: "#b9ccd8", weight: 600, far: glacierLabelReach(area) });
+  });
+  placesDs.entities.values.forEach((e) => {
+    const kind = e.properties?.kind?.getValue?.();
+    styleLabel(e, {
+      size: kind === "peak" ? 12.5 : 11.5,
+      fill: kind === "lake" ? "#9fb3c4" : "#ecebe6",
+      weight: kind === "peak" ? 650 : 550,
+      far: kind === "peak" ? 75000 : 40000,
+    });
+  });
+  await viewer.dataSources.add(labelsDs);
+  await viewer.dataSources.add(placesDs);
 
   // ---------- layer state ----------
-  const on = { ice: true, scars: true, retreat: true, thinning: false };
+  const on = { ice: true, ghosts: true, scars: true, retreat: true, thinning: true, labels: true };
   let weights = null;
 
   function applyWeights() {
     if (!weights) return;
+    // alpha only: toggling `show` makes Cesium drop and re-request every tile
     const setA = (layer, a) => {
-      if (!layer) return;
-      layer.alpha = a;
-      layer.show = a > 0.004;
+      if (layer.alpha !== a) layer.alpha = a;
     };
     retreatLayers.eras.forEach((e, i) => setA(e.layer, on.scars ? weights.eras[i] * ERA_MAX_ALPHA : 0));
-    icePresent.layers.forEach((e, i) => setA(e.layer, on.ice ? weights.ice[i] * ICE_MAX_ALPHA : 0));
-    if (icePick) icePick.show = on.ice;
-    render.kick();
-  }
-
-  function syncAnimation() {
-    render.setAnimated(on.retreat || !!timeline?.playing);
+    retreatLayers.ghosts.forEach((g, i) => setA(g.layer, on.ghosts ? weights.ghosts[i] * GHOST_MAX_ALPHA : 0));
+    setA(retreatLayers.limit, on.ghosts || on.scars ? 0.8 : 0);
   }
 
   function setLayer(key, value) {
@@ -338,186 +229,167 @@ async function main() {
     document.querySelector(`.chip[data-layer="${key}"]`)?.classList.toggle("on", value);
     switch (key) {
       case "ice":
-        applyWeights();
+        retreatLayers.ice.alpha = value ? 1 : 0;
         break;
       case "retreat":
-        if (retreat) retreat.ds.show = value;
+        retreat.ds.show = value;
         break;
       case "thinning":
-        thinning.setShown(value);
+        focus.setWalls(value);
+        break;
+      case "labels":
+        labelsDs.show = value;
+        placesDs.show = value;
         break;
       default:
         applyWeights();
     }
-    syncAnimation();
-    render.kick();
   }
 
-  let timeline;
-  timeline = new Timeline({
+  const timeline = new Timeline({
     stats,
     epochYears: EPOCH_YEARS,
     onChange: (year, w) => {
       weights = w;
       applyWeights();
-      retreat?.setYear(year);
-      render.kick();
-      syncAnimation();
+      retreat.setYear(year);
+      focus.setYear(year);
     },
   });
 
-  const intro = new Intro({
-    viewer,
-    timeline,
-    onEnter: () => {
-      orbit.stop();
-      timeline.set(1850);
-      timeline.play(1850, 2023, 14);
-      syncAnimation();
-      render.kick();
-    },
+  // ---------- camera: glide zoom, glacier magnet, cinematic flights, orbit ----------
+  const orbitBtn = document.getElementById("orbit");
+  const director = new CameraDirector(viewer, {
+    glaciers: magnetTargets,
+    onOrbitChange: (onOrbit) => orbitBtn.setAttribute("aria-pressed", String(onOrbit)),
+  });
+  orbitBtn.addEventListener("click", () => director.toggleOrbit());
+  // Cesium's default double-click tracks entities; replace it with "fly into this glacier"
+  viewer.cesiumWidget.screenSpaceEventHandler.removeInputAction(Cesium.ScreenSpaceEventType.LEFT_DOUBLE_CLICK);
+
+  // ---------- focus: which glacier tells its story ----------
+  // Explicit focus (click, flight) is locked until the user moves the camera; after that
+  // the glacier at the centre of the view becomes the focus whenever the camera settles.
+  let focusLocked = false;
+  const applyFocus = (sgi) => {
+    const prev = focus.sgi;
+    if (prev === sgi) return;
+    focus.focus(sgi);
+  };
+  const setFocus = (sgi, lock = true) => {
+    focusLocked = lock && !!sgi;
+    applyFocus(sgi);
+  };
+  const unlock = () => (focusLocked = false);
+  viewer.scene.canvas.addEventListener("pointerdown", unlock);
+  viewer.scene.canvas.addEventListener("wheel", unlock, { passive: true });
+  const glacierAt = async (px) => {
+    let pos = viewer.scene.pickPosition(px);
+    if (!Cesium.defined(pos)) {
+      const ray = viewer.camera.getPickRay(px);
+      pos = ray && viewer.scene.globe.pick(ray, viewer.scene);
+    }
+    if (!Cesium.defined(pos)) return null;
+    const c = Cesium.Cartographic.fromCartesian(pos);
+    return retreatLayers.pick(Cesium.Math.toDegrees(c.longitude), Cesium.Math.toDegrees(c.latitude));
+  };
+  viewer.camera.moveEnd.addEventListener(async () => {
+    const h = viewer.camera.positionCartographic.height;
+    if (h > FOCUS_MAX_HEIGHT) {
+      focusLocked = false;
+      if (focus.sgi) {
+        applyFocus(null);
+        markView(null);
+      }
+      return;
+    }
+    if (focusLocked) return;
+    const c = viewer.scene.canvas;
+    const props = await glacierAt(new Cesium.Cartesian2(c.clientWidth / 2, c.clientHeight / 2));
+    if (focusLocked) return;
+    if (props && props.area_km2 >= 0.5) {
+      applyFocus(props.sgi_id);
+      markView(viewKeyForSgi(props.sgi_id));
+    }
   });
 
   // ---------- controls ----------
-  const controls = document.getElementById("controls");
-  const filterToggle = document.getElementById("filterToggle");
-  const layerChips = document.getElementById("layerChips");
-  const setFilterOpen = (open) => {
-    controls.classList.toggle("open", open);
-    layerChips.hidden = !open;
-    filterToggle.setAttribute("aria-expanded", String(open));
-  };
-  filterToggle.addEventListener("click", (e) => {
-    e.stopPropagation();
-    setFilterOpen(layerChips.hidden);
-  });
-  document.addEventListener("pointerdown", (e) => {
-    if (!controls.classList.contains("open")) return;
-    if (!controls.contains(e.target)) setFilterOpen(false);
-  });
   document.querySelectorAll(".chip").forEach((chip) =>
     chip.addEventListener("click", () => setLayer(chip.dataset.layer, !on[chip.dataset.layer]))
   );
+  // glacier switcher: highlight the active place
+  const viewBtns = document.querySelectorAll("[data-view]");
+  const markView = (key) =>
+    viewBtns.forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.view === key)));
+  markView("overview");
+  viewBtns.forEach((b) =>
+    b.addEventListener("click", () => {
+      markView(b.dataset.view);
+      b.scrollIntoView({ block: "nearest", inline: "center", behavior: "smooth" });
+      director.flyToView(b.dataset.view);
+      setFocus(VIEWS[b.dataset.view].sgi ?? null);
+    })
+  );
+  // all map controls live in one panel behind a sticky toggle; open/closed is remembered
+  const panelBtn = document.getElementById("panelToggle");
+  const panel = document.getElementById("panel");
+  const setPanel = (open) => {
+    panel.hidden = !open;
+    panelBtn.setAttribute("aria-expanded", String(open));
+    panelBtn.classList.toggle("open", open);
+    try { localStorage.setItem("glaciers.panel", open ? "1" : "0"); } catch {}
+  };
+  let saved = null;
+  try { saved = localStorage.getItem("glaciers.panel"); } catch {}
+  setPanel(saved === "1");
+  panelBtn.addEventListener("click", () => setPanel(panel.hidden));
 
-  function pickGlacierAt(windowPosition) {
-    // Prefer glacier polygons / labels; drill in case a billboard sits above the pick target
-    const hits = viewer.scene.drillPick(windowPosition, 8) || [];
-    let ent = null;
-    for (const h of hits) {
-      const id = h?.id;
-      if (id?.properties?.sgi_id) {
-        ent = id;
-        break;
-      }
-    }
-    if (!ent) {
-      const top = viewer.scene.pick(windowPosition);
-      ent = top?.id;
-    }
-    const sgi = ent?.properties?.sgi_id?.getValue?.() ?? ent?.properties?.sgi_id;
-    if (!sgi) return null;
-    return { sgi: String(sgi), ent };
-  }
+  // today's ice "breathes": a slow brightness swell on its layer (one uniform, ~free)
+  viewer.scene.preRender.addEventListener(() => {
+    const t = performance.now() / 1000;
+    retreatLayers.ice.brightness = 1.0 + 0.04 * Math.sin(t * 1.3);
+  });
 
+  // click a glacier → its story appears in the map (focus); no text box
   const handler = new Cesium.ScreenSpaceEventHandler(viewer.scene.canvas);
-  handler.setInputAction((m) => {
-    if (intro.active) return;
-    const hit = pickGlacierAt(m.position);
-    if (hit) focusGlacier(hit.sgi, hit.ent);
-    else clearGlacierFocus();
+  handler.setInputAction(async (m) => {
+    const props = await glacierAt(m.position);
+    if (props) {
+      setFocus(props.sgi_id);
+      markView(viewKeyForSgi(props.sgi_id));
+    }
   }, Cesium.ScreenSpaceEventType.LEFT_CLICK);
 
-  // Scroll up zooms in toward the cursor; deep zoom on a glacier selects it
-  installCursorZoom(viewer, {
-    shouldHandle: () => !intro.active,
-    onAfterZoom({ windowPosition, zoomingIn, height }) {
-      if (!zoomingIn || height > FOCUS_ENTER_HEIGHT) return;
-      const hit = pickGlacierAt(windowPosition);
-      if (!hit || hit.sgi === focusedSgi) return;
-      focusGlacier(hit.sgi, hit.ent);
-    },
+  // double-click a glacier → cinematic flight that frames the whole glacier;
+  // double-click bare terrain → smooth zoom toward that point
+  handler.setInputAction(async (m) => {
+    const px = Cesium.Cartesian2.clone(m.position);
+    const props = await glacierAt(px);
+    if (!props?._bbox) return director.zoomAt(px, 1.1);
+    const key = viewKeyForSgi(props.sgi_id);
+    markView(key);
+    if (key) director.flyToView(key);
+    else director.frameGlacier(props);
+    setFocus(props.sgi_id);
+  }, Cesium.ScreenSpaceEventType.LEFT_DOUBLE_CLICK);
+  window.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && !panel.hidden) setPanel(false);
+    if ((e.key === "o" || e.key === "O") && !e.metaKey && !e.ctrlKey && e.target === document.body) director.toggleOrbit();
+  });
+  // clicking outside the panel closes it
+  document.addEventListener("pointerdown", (e) => {
+    if (!panel.hidden && !panel.contains(e.target) && !panelBtn.contains(e.target)) setPanel(false);
   });
 
-  // Zooming back out clears focus so nearby labels return to full opacity
-  viewer.camera.changed.addEventListener(() => {
-    if (!focusedSgi || focusSettleHeight == null) return;
-    const h = viewer.camera.positionCartographic?.height ?? 0;
-    const clearAt = Math.max(FOCUS_CLEAR_HEIGHT, focusSettleHeight * 2.5);
-    if (h >= clearAt) clearGlacierFocus();
-  });
-
-  // ---------- reveal intro over Swiss overview ----------
+  // start on today's ice; the timeline only plays when the user presses play
   timeline.set(2023);
-  syncAnimation();
-  intro.show(buildIntro(stats));
   document.getElementById("loading").classList.add("done");
+  const hint = document.getElementById("hint");
+  const hideHint = () => hint.classList.add("gone");
+  setTimeout(hideHint, 9000);
+  viewer.scene.canvas.addEventListener("wheel", hideHint, { once: true, passive: true });
 
-  // ---------- background: interactive ice, retreat trails, labels, thinning meta ----------
-  (async () => {
-    try {
-      const [termini, thinGeo, labels, places, iceGeo] = await Promise.all([
-        fetchJson("./public/data/termini.geojson"),
-        fetchJson("./public/data/thinning.geojson"),
-        Cesium.GeoJsonDataSource.load("./public/data/glacier-labels.geojson"),
-        Cesium.GeoJsonDataSource.load("./public/data/places.geojson"),
-        fetchJson("./public/data/glaciers.geojson"),
-      ]);
-      const pick = await loadIcePickTargets(viewer, { data: iceGeo });
-      icePick = pick.ds;
-      iceBySgi = pick.bySgi;
-      icePick.show = on.ice;
-      applyWeights();
-
-      retreat = addRetreat(viewer, termini, stats, EPOCH_YEARS);
-      retreat.ds.show = on.retreat;
-      retreat.setYear(timeline.year);
-
-      thinning = createThinning(viewer, thinGeo);
-
-      glacierMeta = new Map();
-      for (const f of iceGeo.features || []) {
-        const p = f.properties || {};
-        if (!p.sgi_id) continue;
-        const id = String(p.sgi_id);
-        glacierMeta.set(id, {
-          name: p.name || "Unnamed glacier",
-          areaKm2: Number(p.area_km2) || 0,
-          masl_min: p.masl_min ?? null,
-          masl_max: p.masl_max ?? null,
-        });
-      }
-      glacierNames = installGlacierNames(labels, { requestRender: () => render.kick() });
-      // If the user already clicked before ice metadata finished loading, refresh the readout
-      if (focusedSgi && glacierMeta.has(focusedSgi)) {
-        timeline?.setFocus(focusPayload(focusedSgi, iceBySgi.get(focusedSgi)));
-        glacierNames.select(focusedSgi);
-      }
-
-      placesDs = places;
-      placeBaseColors = new Map();
-      places.entities.values.forEach((e) => {
-        const kind = e.properties?.kind?.getValue?.();
-        const fill = kind === "lake" ? "#9fb3c4" : "#ecebe6";
-        stylePlaceLabel(e, {
-          size: kind === "peak" ? 13 : 12,
-          fill,
-          weight: kind === "peak" ? 650 : 550,
-        });
-        placeBaseColors.set(e, Cesium.Color.fromCssColorString(fill));
-      });
-      labels.show = true;
-      places.show = true;
-      await viewer.dataSources.add(labels);
-      await viewer.dataSources.add(places);
-
-      syncAnimation();
-      render.kick();
-    } catch (err) {
-      console.warn("[glaciers] secondary layers failed", err);
-    }
-  })();
-
-  window.__glaciers = { viewer, timeline, intro, VIEWS, render, orbit };
+  window.__glaciers = { viewer, timeline, director, focus, setFocus, VIEWS };
 }
 
 main().catch((err) => {
