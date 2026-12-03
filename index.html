@@ -7,6 +7,9 @@
     <meta name="description" content="Swiss glacier retreat 1850–2023 on 3D terrain — GLAMOS inventories, length change, mass balance and volume change." />
     <script src="https://cesium.com/downloads/cesiumjs/releases/1.125/Build/Cesium/Cesium.js"></script>
     <link href="https://cesium.com/downloads/cesiumjs/releases/1.125/Build/Cesium/Widgets/widgets.css" rel="stylesheet" />
+    <link rel="preload" href="./public/fonts/MonumentGrotesk-Regular.ttf" as="font" type="font/ttf" crossorigin />
+    <link rel="preload" href="./public/fonts/MonumentGrotesk-Bold.ttf" as="font" type="font/ttf" crossorigin />
+    <link rel="preload" href="./public/fonts/MonumentExtended-Ultrabold.otf" as="font" type="font/otf" crossorigin />
     <link rel="stylesheet" href="styles.css" />
   </head>
   <body>
@@ -15,17 +18,14 @@
 
     <!-- Title: typography floating over the scene -->
     <header class="title">
-      <h1>Ghosts of Ice</h1>
-      <p>Swiss glaciers, 1850 → today</p>
     </header>
 
     <!-- Kinetic readout, driven by the timeline -->
     <section class="readout" aria-live="polite">
       <div class="readout-year" id="roYear">2023</div>
-      <div class="readout-area"><span id="roArea">860</span><small> km² of ice</small></div>
-      <div class="readout-pct">
-        <span class="bar"><span id="roBar"></span></span>
-        <span id="roPct">48% of the 1850 ice remains</span>
+      <div class="readout-side">
+        <div class="readout-area"><span id="roArea">860</span><small> km²</small></div>
+        <div class="readout-caption" id="roCaption">of ice remains from 1850</div>
       </div>
     </section>
 
@@ -76,19 +76,6 @@
         <div class="ticks" id="ticks"></div>
         <div class="cursor" id="cursor"><span id="cursorLabel">2023</span></div>
         <div class="tip hidden" id="tip"></div>
-      </div>
-      <div class="rail-legend">
-        <div class="lg">
-          <span class="lg-title">Line</span>
-          <i class="lg-line" aria-hidden="true"></i>
-          <span class="lg-text">glacier mass balance added up since 1915 · falling = ice lost</span>
-        </div>
-        <div class="lg">
-          <span class="lg-title">Bands</span>
-          <span class="lg-text">when the land lost its ice</span>
-          <i class="lg-eras" aria-hidden="true"></i>
-          <span class="lg-text">same colours on the map</span>
-        </div>
       </div>
     </footer>
 

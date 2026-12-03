@@ -29,8 +29,10 @@ export class Timeline {
     }
     this.cumAt = (year) => {
       const c = this.cum;
-      if (!c.length || year < c[0][0] - 1) return null;
-      if (year <= c[0][0]) return c[0][1] * Math.max(0, year - (c[0][0] - 1));
+      if (!c.length) return null;
+      // before the continuous record: flatline at the 1915 level
+      if (year < c[0][0]) return c[0][1];
+      if (year <= c[0][0]) return c[0][1];
       for (let i = 1; i < c.length; i++) {
         if (year <= c[i][0]) return c[i - 1][1] + (c[i][1] - c[i - 1][1]) * (year - c[i - 1][0]);
       }
@@ -88,9 +90,9 @@ export class Timeline {
   }
 
   /**
-   * Line graph: glacier mass balance added up since 1915 (m of water equivalent).
-   * One series, one hue: the line falls as ice is lost; the area between it and zero is
-   * shaded; the end value is labelled directly; a dot marks the selected year.
+   * Line graph: cumulative mean mass balance (m w.e.) vs the 1850 baseline.
+   * Continuous multi-glacier record from 1915; before that the line flatlines at the
+   * 1915 level. White stroke + translucent fill; a dot marks the selected year.
    */
   drawStripes() {
     const c = this.stripes;
@@ -104,71 +106,50 @@ export class Timeline {
     g.clearRect(0, 0, W, H);
     const X = (y) => ((y - T0) / (T1 - T0)) * W;
     const vals = this.cum.map(([, v]) => v);
-    const vMax = Math.max(0, ...vals);
-    const vMin = Math.min(...vals);
+    const vStart = this.cum[0]?.[1] ?? 0;
+    const vMax = Math.max(0, vStart, ...vals);
+    const vMin = Math.min(vStart, ...vals);
     const top = 6 * dpr;
     const bot = H - 4 * dpr;
     const Y = (v) => top + ((vMax - v) / (vMax - vMin || 1)) * (bot - top);
     this.graph = { X, Y, dpr };
-    const font = (w, px) => `${w} ${px * dpr}px "Avenir Next", "Segoe UI", sans-serif`;
+    const fontBody = (w, px) => `${w} ${px * dpr}px "GhostsGrotesk", system-ui, sans-serif`;
 
-    // before the record: blank, and it says so
-    const gapW = X(STRIPES_FROM - 1);
-    g.fillStyle = "rgba(255,255,255,0.035)";
-    g.fillRect(0, 0, gapW, H);
-    if (gapW > 230 * dpr) {
-      g.font = font(500, 11);
-      g.fillStyle = "rgba(242,240,235,0.42)";
-      g.textAlign = "center";
-      g.textBaseline = "middle";
-      g.fillText("no glacier-wide mass balance record before 1915", gapW / 2, H / 2);
-    }
-
-    // zero baseline (hairline) + its label
+    // zero baseline (1850 mass) + its label
     const y0 = Y(0);
-    g.fillStyle = "rgba(255,255,255,0.22)";
-    g.fillRect(gapW, Math.round(y0), W - gapW, Math.max(1, dpr));
-    g.font = font(600, 10);
-    g.fillStyle = "rgba(242,240,235,0.55)";
-    g.textAlign = "right";
+    g.fillStyle = "rgba(255,255,255,0.28)";
+    g.fillRect(0, Math.round(y0), W, Math.max(1, dpr));
+    g.font = fontBody(700, 10);
+    g.fillStyle = "rgba(255,255,255,0.55)";
+    g.textAlign = "left";
     g.textBaseline = "middle";
-    g.fillText("0", gapW - 5 * dpr, y0);
+    g.fillText("1850", 4 * dpr, y0 - 8 * dpr);
 
-    // the line and the loss area under zero
-    const pts = [[STRIPES_FROM - 1, 0], ...this.cum];
+    // flatline at the 1915 level through the pre-record years, then the measured series
+    const pts = [[T0, vStart], ...this.cum];
     g.beginPath();
     pts.forEach(([y, v], i) => (i ? g.lineTo(X(y), Y(v)) : g.moveTo(X(y), Y(v))));
     g.lineTo(X(pts[pts.length - 1][0]), y0);
     g.lineTo(X(pts[0][0]), y0);
     g.closePath();
     const grad = g.createLinearGradient(0, y0, 0, bot);
-    grad.addColorStop(0, "rgba(233,121,58,0.12)");
-    grad.addColorStop(1, "rgba(233,121,58,0.6)");
+    grad.addColorStop(0, "rgba(255,255,255,0.06)");
+    grad.addColorStop(1, "rgba(255,255,255,0.28)");
     g.fillStyle = grad;
     g.fill();
     g.beginPath();
     pts.forEach(([y, v], i) => (i ? g.lineTo(X(y), Y(v)) : g.moveTo(X(y), Y(v))));
-    g.strokeStyle = "#ec9048";
+    g.strokeStyle = "rgba(255,255,255,0.9)";
     g.lineWidth = 2.5 * dpr;
     g.lineJoin = "round";
     g.stroke();
-
-    // direct label at the end of the line (text ink, not the series colour)
-    const [ly, lv] = this.cum[this.cum.length - 1];
-    g.font = font(700, 11);
-    g.fillStyle = "rgba(242,240,235,0.95)";
-    g.textAlign = "right";
-    g.textBaseline = "middle";
-    // sits left of the steep final drop, clear of the year cursor at the right end
-    const lx = X(ly - 9);
-    g.fillText(`−${Math.abs(lv).toFixed(0)} m of ice (water eq.) since 1915`, lx - 6 * dpr, (Y(this.cumAt(ly - 9)) + bot) / 2 + 4 * dpr);
 
     // the selected year's point on the line
     const v = this.cumAt(this.year);
     if (v != null) {
       g.beginPath();
       g.arc(X(this.year), Y(v), 4 * dpr, 0, Math.PI * 2);
-      g.fillStyle = "#f8fafb";
+      g.fillStyle = "#ffffff";
       g.fill();
       g.lineWidth = 2 * dpr;
       g.strokeStyle = "#0d0f12";
@@ -210,19 +191,17 @@ export class Timeline {
 
   showTip(year, clientX) {
     const r = this.track.getBoundingClientRect();
-    const m = this.mb.get(year);
-    let html = `<strong>${year}</strong>`;
-    if (m && year >= STRIPES_FROM) {
-      const sign = m.b > 0 ? "+" : "−";
+    if (year < STRIPES_FROM) {
+      this.tip.innerHTML = `<strong>${year}</strong><span>No data</span>`;
+    } else {
+      const fmtMass = (v, digits = 1) => `${v < 0 ? "−" : "+"}${Math.abs(v).toFixed(digits)} m w.e.`;
+      const m = this.mb.get(year);
       const cum = this.cumAt(year);
-      html += `<span>that year: ${sign}${Math.abs(m.b).toFixed(2)} m w.e. · ${m.n} glacier${m.n > 1 ? "s" : ""} measured</span>`;
-      if (cum != null) html += `<span>since 1915: ${cum < 0 ? "−" : "+"}${Math.abs(cum).toFixed(1)} m w.e.</span>`;
-    } else if (year < STRIPES_FROM) {
-      html += `<span>before the continuous mass-balance record</span>`;
+      this.tip.innerHTML =
+        `<strong>${year}</strong><span>total mass</span>` +
+        `<span>${m ? fmtMass(m.b, 2) : "—"}</span>` +
+        `<span>${cum != null ? fmtMass(cum, 1) : "—"}</span>`;
     }
-    const iy = this.epochYears.indexOf(year);
-    if (iy >= 0) html += `<span>Inventory: ${fmt(this.areas[iy])} km² of ice</span>`;
-    this.tip.innerHTML = html;
     this.tip.style.left = `${clientX - r.left}px`;
     this.tip.classList.remove("hidden");
   }
@@ -265,17 +244,18 @@ export class Timeline {
     this.track.setAttribute("aria-valuenow", Math.round(y));
 
     const area = this.areaAt(y);
-    const pct = (area / this.areas[0]) * 100;
     document.getElementById("roYear").textContent = Math.round(y);
     document.getElementById("roArea").textContent = fmt(area);
-    document.getElementById("roBar").style.width = `${pct}%`;
     const last = this.epochYears[this.epochYears.length - 1];
-    document.getElementById("roPct").textContent =
+    const a0 = this.areas[0];
+    document.getElementById("roCaption").textContent =
       y > last + 0.5
-        ? `${Math.round(pct)}% of the 1850 ice · latest inventory ${last}`
+        ? `of ice remains from 1850 · latest inventory ${last}`
         : y < this.epochYears[0] + 0.5
         ? "Little Ice Age maximum"
-        : `${Math.round(pct)}% of the 1850 ice remains`;
+        : area >= a0 - 0.5
+        ? "of ice — same as 1850"
+        : "of ice remains from 1850";
 
     if (this.graph && Math.abs(y - (this.drawnYear ?? -1)) >= 0.3) this.drawStripes();
 

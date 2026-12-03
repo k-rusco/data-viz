@@ -1,3 +1,26 @@
+/* Unique family names so locally installed "Monument *" faces cannot hijack matching. */
+@font-face {
+  font-family: "GhostsGrotesk";
+  src: url("./public/fonts/MonumentGrotesk-Regular.ttf") format("truetype");
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "GhostsGrotesk";
+  src: url("./public/fonts/MonumentGrotesk-Bold.ttf") format("truetype");
+  font-weight: 700;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "GhostsExtended";
+  src: url("./public/fonts/MonumentExtended-Ultrabold.otf") format("opentype");
+  font-weight: 800;
+  font-style: normal;
+  font-display: swap;
+}
+
 :root {
   --bg: #0d0f12;
   --text: #f2f0eb;
@@ -9,7 +32,8 @@
   --ember-deep: #c8542a;
   --glass: rgba(14, 16, 19, 0.55);
   --line: rgba(255, 255, 255, 0.12);
-  --font: "Avenir Next", "Segoe UI", "Helvetica Neue", system-ui, sans-serif;
+  --font: "GhostsGrotesk", "Segoe UI", "Helvetica Neue", system-ui, sans-serif;
+  --font-display: "GhostsExtended", "GhostsGrotesk", system-ui, sans-serif;
   --shadow-text: 0 1px 2px rgba(0, 0, 0, 0.9), 0 0 18px rgba(0, 0, 0, 0.55);
 }
 
@@ -23,9 +47,35 @@ body {
   background: var(--bg);
   color: var(--text);
   font-family: var(--font);
+  font-weight: 400;
+  font-synthesis: none;
 }
 
 button { font: inherit; color: inherit; }
+
+h1, h2 {
+  font-family: var(--font-display);
+  font-weight: 800;
+}
+h3, h4, h5, h6,
+strong, b {
+  font-family: var(--font);
+  font-weight: 700;
+}
+
+/* Explicit body face on UI chrome (do not rely on inheritance alone). */
+.places button,
+.chip,
+.hint,
+.credit,
+.tick,
+.tip,
+.rail-legend,
+.readout-area,
+.readout-caption,
+#loading p {
+  font-family: var(--font);
+}
 
 #cesiumContainer { position: absolute; inset: 0; }
 
@@ -50,14 +100,16 @@ button { font: inherit; color: inherit; }
 }
 .title h1 {
   margin: 0;
+  font-family: var(--font-display);
   font-size: clamp(1.4rem, 2.6vw, 2.1rem);
-  font-weight: 300;
+  font-weight: 800;
   letter-spacing: 0.02em;
   color: var(--ice-hi);
 }
 .title p {
   margin: 2px 0 0;
   font-size: 0.82rem;
+  font-weight: 400;
   letter-spacing: 0.14em;
   text-transform: uppercase;
   color: var(--faint);
@@ -68,47 +120,48 @@ button { font: inherit; color: inherit; }
   position: absolute;
   z-index: 5;
   left: 24px;
-  bottom: 158px;
+  bottom: 148px;
+  display: flex;
+  align-items: center;
+  gap: 18px;
   pointer-events: none;
   text-shadow: var(--shadow-text);
   font-variant-numeric: tabular-nums;
 }
 .readout-year {
+  font-family: var(--font-display);
   font-size: clamp(3.2rem, 8vw, 6.2rem);
-  font-weight: 200;
+  font-weight: 800;
   line-height: 0.9;
-  letter-spacing: -0.03em;
+  letter-spacing: -0.02em;
   color: var(--text);
 }
-.readout-area {
-  margin-top: 6px;
-  font-size: clamp(1.4rem, 2.8vw, 2.1rem);
-  font-weight: 600;
-  color: var(--ice-hi);
-}
-.readout-area small { font-size: 0.55em; font-weight: 500; color: var(--faint); }
-.readout-pct {
+.readout-side {
   display: flex;
-  align-items: center;
-  gap: 10px;
-  margin-top: 8px;
+  flex-direction: column;
+  justify-content: center;
+  gap: 2px;
+  min-width: 0;
+}
+.readout-area {
+  font-family: var(--font);
+  font-size: clamp(1.4rem, 2.8vw, 2.1rem);
+  font-weight: 700;
+  line-height: 1.05;
+  color: var(--text);
+}
+.readout-area small {
+  font-size: 0.55em;
+  font-weight: 400;
+  vertical-align: super;
+  color: var(--text);
+}
+.readout-caption {
+  font-family: var(--font);
   font-size: 0.85rem;
-  color: var(--faint);
-}
-.readout-pct .bar {
-  position: relative;
-  width: 140px;
-  height: 6px;
-  border-radius: 3px;
-  background: rgba(255, 176, 103, 0.35);
-  overflow: hidden;
-}
-.readout-pct .bar span {
-  position: absolute;
-  inset: 0 auto 0 0;
-  border-radius: 3px;
-  background: linear-gradient(90deg, #5fb2df, var(--ice-hi));
-  box-shadow: 0 0 10px rgba(143, 211, 244, 0.7);
+  font-weight: 400;
+  line-height: 1.2;
+  color: rgba(242, 240, 235, 0.72);
 }
 
 /* ---------- glacier switcher (top centre) ---------- */
@@ -139,7 +192,7 @@ button { font: inherit; color: inherit; }
   border-radius: 999px;
   padding: 8px 15px;
   font-size: 0.8rem;
-  font-weight: 500;
+  font-weight: 400;
   letter-spacing: 0.01em;
   color: var(--faint);
   cursor: pointer;
@@ -150,7 +203,7 @@ button { font: inherit; color: inherit; }
 .places button[aria-pressed="true"] {
   color: #0d0f12;
   background: #dce9f0;
-  font-weight: 600;
+  font-weight: 700;
 }
 .places-sep { flex: none; width: 1px; margin: 6px 4px; background: var(--line); }
 .places .orbit-btn { display: grid; place-items: center; padding: 0; width: 34px; }
@@ -179,6 +232,14 @@ button { font: inherit; color: inherit; }
   border-radius: 4px;
   border: 1px solid rgba(255, 255, 255, 0.25);
 }
+.chip,
+.hint,
+.credit,
+.tick,
+.tip,
+#loading p {
+  font-weight: 400;
+}
 .places button:focus-visible { outline: 2px solid rgba(220, 234, 242, 0.7); outline-offset: 1px; }
 
 /* ---------- layers (bottom right, above the timeline) ---------- */
@@ -186,7 +247,7 @@ button { font: inherit; color: inherit; }
   position: fixed;
   z-index: 6;
   right: 24px;
-  bottom: 160px;
+  bottom: 150px;
   display: flex;
   flex-direction: column;
   align-items: flex-end;
@@ -275,9 +336,7 @@ button { font: inherit; color: inherit; }
   bottom: 30px;
   display: grid;
   grid-template-columns: 40px 1fr;
-  grid-template-rows: auto auto;
   column-gap: 14px;
-  row-gap: 22px;
   align-items: center;
 }
 .play {
@@ -297,7 +356,7 @@ button { font: inherit; color: inherit; }
 
 .track {
   position: relative;
-  height: 54px;
+  height: 74px;
   cursor: ew-resize;
   touch-action: none;
   outline: none;
@@ -309,16 +368,16 @@ button { font: inherit; color: inherit; }
   right: 0;
   top: 0;
   width: 100%;
-  height: 44px;
+  height: 64px;
   border-radius: 3px;
 }
-.eras { position: absolute; left: 0; right: 0; top: 48px; height: 6px; }
+.eras { position: absolute; left: 0; right: 0; top: 68px; height: 6px; }
 .era { position: absolute; top: 0; height: 100%; border-radius: 1px; }
 .era + .era { box-shadow: -2px 0 0 #0d0f12; }
 .ticks { position: absolute; inset: 0; pointer-events: none; }
 .tick {
   position: absolute;
-  top: 58px;
+  top: 78px;
   transform: translateX(-50%);
   appearance: none;
   border: none;
@@ -347,7 +406,6 @@ button { font: inherit; color: inherit; }
   width: 2px;
   margin-left: -1px;
   background: var(--ice-hi);
-  box-shadow: 0 0 10px rgba(143, 211, 244, 0.9);
   pointer-events: none;
 }
 .cursor span {
@@ -355,6 +413,7 @@ button { font: inherit; color: inherit; }
   top: -20px;
   left: 50%;
   transform: translateX(-50%);
+  font-family: var(--font);
   font-size: 0.72rem;
   font-weight: 700;
   font-variant-numeric: tabular-nums;
@@ -378,41 +437,6 @@ button { font: inherit; color: inherit; }
 }
 .tip.hidden { display: none; }
 .tip span { color: var(--muted); }
-
-.rail-legend {
-  grid-column: 2;
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px 28px;
-  margin-top: 2px;
-  font-size: 0.74rem;
-  color: rgba(242, 240, 235, 0.78);
-}
-.lg { display: inline-flex; align-items: center; gap: 8px; }
-.lg-title {
-  font-size: 0.66rem;
-  font-weight: 700;
-  letter-spacing: 0.14em;
-  text-transform: uppercase;
-  color: var(--text);
-}
-.lg-scale { display: inline-flex; align-items: center; gap: 6px; }
-/* the line graph's swatch: a falling line in the series colour */
-.lg-line {
-  display: inline-block;
-  width: 34px;
-  height: 14px;
-  background:
-    linear-gradient(to bottom right, transparent calc(50% - 1.2px), #ec9048 calc(50% - 1.2px) calc(50% + 1.2px), transparent calc(50% + 1.2px));
-}
-/* the bands' ordinal ramp, oldest → newest, as on the map */
-.lg-eras {
-  display: inline-block;
-  width: 70px;
-  height: 7px;
-  border-radius: 1px;
-  background: linear-gradient(90deg, #a04a32 0 20%, #bb5a30 20% 40%, #d47136 40% 60%, #ec9048 60% 80%, #ffb874 80%);
-}
 
 .credit {
   position: absolute;
@@ -466,12 +490,10 @@ button { font: inherit; color: inherit; }
   .places { top: 62px; }
   .hint { display: none; }
   .places button { padding: 7px 12px; font-size: 0.74rem; }
-  .controls { right: 16px; bottom: 156px; }
+  .controls { right: 16px; bottom: 146px; }
   .chip { padding: 4px 10px 4px 6px; font-size: 0.72rem; }
-  .readout { left: 16px; bottom: 156px; }
-  .readout-pct .bar { width: 90px; }
+  .readout { left: 16px; bottom: 144px; gap: 12px; }
   .rail { left: 16px; right: 16px; }
-  .lg-text { display: none; }
 }
 @media (prefers-reduced-motion: reduce) {
   #loading { transition: none; }

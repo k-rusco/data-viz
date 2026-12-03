@@ -103,7 +103,7 @@ async function createViewer() {
 
 // Labels appear by importance and distance (level of detail): big glaciers and
 // landmark peaks are named from far away, small ones only up close. Never all at once.
-function styleLabel(entity, { size = 12, fill = "#e8e6e1", weight = 600, far = 60000 } = {}) {
+function styleLabel(entity, { size = 12, fill = "#e8e6e1", weight = 600, far = 60000, display = false } = {}) {
   const name = entity.properties?.name?.getValue?.() ?? entity.name;
   if (!name) {
     entity.show = false;
@@ -111,9 +111,12 @@ function styleLabel(entity, { size = 12, fill = "#e8e6e1", weight = 600, far = 6
   }
   entity.billboard = undefined;
   entity.point = undefined;
+  const font = display
+    ? `800 ${size}px "GhostsExtended", "GhostsGrotesk", system-ui, sans-serif`
+    : `${weight >= 600 ? 700 : 400} ${size}px "GhostsGrotesk", system-ui, sans-serif`;
   entity.label = new Cesium.LabelGraphics({
     text: String(name).split(" / ")[0],
-    font: `${weight} ${size}px "Avenir Next", "Segoe UI", sans-serif`,
+    font,
     fillColor: Cesium.Color.fromCssColorString(fill),
     outlineColor: Cesium.Color.fromCssColorString("#0b0c0e"),
     outlineWidth: 3,
@@ -136,6 +139,13 @@ async function main() {
     if (!r.ok) throw new Error(`${p}: ${r.status}`);
     return r.json();
   });
+  const fontsP = document.fonts
+    ? Promise.all([
+        document.fonts.load('400 16px "GhostsGrotesk"'),
+        document.fonts.load('700 16px "GhostsGrotesk"'),
+        document.fonts.load('800 48px "GhostsExtended"'),
+      ]).catch(() => {})
+    : Promise.resolve();
   const dataP = Promise.all([
     fetchJson("./public/data/stats.json"),
     fetchJson("./public/data/termini.geojson"),
@@ -145,7 +155,7 @@ async function main() {
   ]);
   dataP.catch(() => {}); // surfaced by the await below
 
-  const viewer = await createViewer();
+  const [viewer] = await Promise.all([createViewer(), fontsP]);
   setView(viewer, "overview");
 
   // outlines are fetched once (compact binary) and rasterised inside Web Workers
@@ -195,7 +205,12 @@ async function main() {
     .filter(Boolean);
   labelsDs.entities.values.forEach((e) => {
     const area = e.properties?.area_km2?.getValue?.() ?? 0;
-    styleLabel(e, { size: area >= 20 ? 12.5 : 11.5, fill: "#b9ccd8", weight: 600, far: glacierLabelReach(area) });
+    styleLabel(e, {
+      size: area >= 20 ? 12.5 : 11.5,
+      fill: "#b9ccd8",
+      far: glacierLabelReach(area),
+      display: true,
+    });
   });
   placesDs.entities.values.forEach((e) => {
     const kind = e.properties?.kind?.getValue?.();

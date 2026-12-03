@@ -13,14 +13,29 @@
 // Overlaps are resolved by priority (bigger stories win), several times a second.
 // Text is black ink on a soft light halo (dataviz: text never wears series colour).
 
-const FONT = '"Avenir Next", "Segoe UI", "Helvetica Neue", system-ui, sans-serif';
+const FONT_BODY = '"GhostsGrotesk", system-ui, sans-serif';
+const FONT_DISPLAY = '"GhostsExtended", "GhostsGrotesk", system-ui, sans-serif';
 const S = 1024; // canvas side, px
 const BASE = 100; // px font size for size = 1 before fitting
+
+/** display = Extended (big numbers); bold = Grotesk Bold (highlights); regular = captions */
+function lineFace(l) {
+  if (l.face) return l.face;
+  if ((l.size ?? 1) >= 0.8) return "display";
+  if ((l.weight ?? 700) >= 700 && (l.size ?? 1) >= 0.25) return "bold";
+  return "regular";
+}
+function lineFont(l, px) {
+  const face = lineFace(l);
+  if (face === "display") return `800 ${px}px ${FONT_DISPLAY}`;
+  if (face === "bold") return `700 ${px}px ${FONT_BODY}`;
+  return `400 ${px}px ${FONT_BODY}`;
+}
 
 function measureBlock(lines, stretch) {
   const m = document.createElement("canvas").getContext("2d");
   const metrics = lines.map((l) => {
-    m.font = `${l.weight ?? 700} ${BASE * l.size}px ${FONT}`;
+    m.font = lineFont(l, BASE * l.size);
     m.letterSpacing = `${(l.spacing ?? 0) * BASE * l.size}px`;
     return { w: m.measureText(l.text).width, h: BASE * l.size * 1.12 };
   });
@@ -44,7 +59,7 @@ function paint(lines, headingRad, stretch, fitCap) {
   let y = -th / 2;
   lines.forEach((l, i) => {
     const size = BASE * l.size;
-    g.font = `${l.weight ?? 700} ${size}px ${FONT}`;
+    g.font = lineFont(l, size);
     g.letterSpacing = `${(l.spacing ?? 0) * size}px`;
     y += metrics[i].h;
     const yy = y - size * 0.2;
