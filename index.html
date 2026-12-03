@@ -29,54 +29,40 @@
       </div>
     </section>
 
-    <!-- Story captions -->
-    <section id="caption" class="caption hidden" aria-live="polite">
-      <div class="caption-kicker" id="capKicker"></div>
-      <h2 id="capTitle"></h2>
-      <p id="capBody"></p>
-      <div class="caption-nav">
-        <button type="button" id="capPrev" aria-label="Previous chapter">‹</button>
-        <span id="capStep"></span>
-        <button type="button" id="capNext" aria-label="Next chapter">›</button>
-        <button type="button" id="capExit" class="ghost-btn">Exit tour</button>
-      </div>
-    </section>
-
-    <!-- Controls -->
-    <nav class="controls" aria-label="Map controls">
-      <button type="button" id="tour" class="primary">▶ Tour</button>
-      <div class="chips" role="group" aria-label="Layers">
-        <button type="button" class="chip on" data-layer="ice"><i class="sw sw-ice"></i>Ice today</button>
-        <button type="button" class="chip on" data-layer="ghosts"><i class="sw sw-ghost"></i>Ghost ice</button>
-        <button type="button" class="chip on" data-layer="scars"><i class="sw sw-scar"></i>Uncovered land</button>
-        <button type="button" class="chip on" data-layer="retreat"><i class="sw sw-trail"></i>Retreat</button>
-        <button type="button" class="chip" data-layer="thinning"><i class="sw sw-wall"></i>Thinning</button>
-        <button type="button" class="chip on" data-layer="labels"><i class="sw sw-label">A</i>Labels</button>
-      </div>
-      <label class="exag">
-        <span>Relief</span>
-        <input type="range" id="exaggeration" min="1" max="3" step="0.1" value="1.5" />
-        <output id="exaggerationValue">1.5×</output>
-      </label>
-      <div class="jump" role="group" aria-label="Places">
-        <button type="button" data-view="overview">Alps</button>
-        <button type="button" data-view="aletsch">Aletsch</button>
-        <button type="button" data-view="rhone">Rhône</button>
-        <button type="button" data-view="gorner">Gorner</button>
-        <button type="button" data-view="morteratsch">Morteratsch</button>
-        <button type="button" data-view="plainemorte">Plaine Morte</button>
-      </div>
-      <button type="button" id="north" class="north" aria-label="Reset to north up" title="North up">
-        <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M12 2 L17 20 L12 16 L7 20 Z" fill="currentColor"/></svg>
-        <span>N</span>
+    <!-- Glacier switcher: always visible, top centre -->
+    <nav class="places" aria-label="Glaciers">
+      <button type="button" data-view="overview" aria-pressed="true">All Alps</button>
+      <button type="button" data-view="aletsch" aria-pressed="false">Aletsch</button>
+      <button type="button" data-view="rhone" aria-pressed="false">Rhône</button>
+      <button type="button" data-view="gorner" aria-pressed="false">Gorner</button>
+      <button type="button" data-view="morteratsch" aria-pressed="false">Morteratsch</button>
+      <button type="button" data-view="plainemorte" aria-pressed="false">Plaine Morte</button>
+      <span class="places-sep" aria-hidden="true"></span>
+      <button type="button" id="orbit" class="orbit-btn" aria-pressed="false" aria-label="Orbit around the glacier" title="Orbit (O)">
+        <svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+          <ellipse cx="12" cy="13" rx="9" ry="4.2"/>
+          <path d="M12 4.5 L15 9.5 H9 Z" fill="currentColor" stroke="none"/>
+          <path d="M18.6 10.4 L21 13 L17.8 13.6"/>
+        </svg>
       </button>
     </nav>
+    <p class="hint" id="hint">Click a glacier to see what it lost · double-click to fly in · scroll to glide · <kbd>O</kbd> to orbit</p>
 
-    <!-- Glacier details on click -->
-    <div id="info" class="info hidden">
-      <button type="button" id="closeInfo" aria-label="Close">×</button>
-      <h2 id="infoTitle">Glacier</h2>
-      <dl id="infoBody"></dl>
+    <!-- Map layers: icon button, bottom right above the timeline -->
+    <div class="controls">
+      <div class="panel" id="panel" role="group" aria-label="Map layers" hidden>
+        <div class="chips">
+          <button type="button" class="chip on" data-layer="ice"><i class="sw sw-ice"></i>Ice today</button>
+          <button type="button" class="chip on" data-layer="ghosts"><i class="sw sw-ghost"></i>Ghost ice</button>
+          <button type="button" class="chip on" data-layer="scars"><i class="sw sw-scar"></i>Uncovered land</button>
+          <button type="button" class="chip on" data-layer="retreat"><i class="sw sw-trail"></i>Front retreat</button>
+          <button type="button" class="chip on" data-layer="thinning"><i class="sw sw-wall"></i>Thickness lost</button>
+          <button type="button" class="chip on" data-layer="labels"><i class="sw sw-label">A</i>Labels</button>
+        </div>
+      </div>
+      <button type="button" id="panelToggle" class="panel-toggle" aria-label="Map layers" title="Map layers" aria-expanded="false" aria-controls="panel">
+        <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M12 3 L22 8 L12 13 L2 8 Z M2 12 L12 17 L22 12 M2 16 L12 21 L22 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>
+      </button>
     </div>
 
     <!-- Timeline rail: melt stripes + epoch legend -->
@@ -92,9 +78,17 @@
         <div class="tip hidden" id="tip"></div>
       </div>
       <div class="rail-legend">
-        <span><i class="stripe-key neg"></i>mass loss</span>
-        <span><i class="stripe-key pos"></i>gain</span>
-        <span class="muted">stripes: annual mass balance, mean of GLAMOS-monitored glaciers · bands: when the land lost its ice</span>
+        <div class="lg">
+          <span class="lg-title">Line</span>
+          <i class="lg-line" aria-hidden="true"></i>
+          <span class="lg-text">glacier mass balance added up since 1915 · falling = ice lost</span>
+        </div>
+        <div class="lg">
+          <span class="lg-title">Bands</span>
+          <span class="lg-text">when the land lost its ice</span>
+          <i class="lg-eras" aria-hidden="true"></i>
+          <span class="lg-text">same colours on the map</span>
+        </div>
       </div>
     </footer>
 

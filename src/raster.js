@@ -1,110 +1,261 @@
 /* global Cesium */
-// Canvas-rasterised imagery layers draped on the terrain.
+// Overlay layers draped on the terrain: uncovered land per era, ghost ice, 1850 limit.
 //
-// Each layer is "paint these polygons, then erase those polygons", evaluated per tile.
-// That gives exact boolean differences between inventories without any GIS library:
-//   uncovered land of era k = ice(epoch k) − ice(every later epoch)
-//   ghost ice of epoch k    = ice(epoch k) − ice(2023)
+// Performance design
+//  • Polygons are rasterised once per tile in Web Workers (src/raster-worker.js) into an
+//    "epoch index" (last inventory in which each pixel was ice). Results are cached (LRU)
+//    and shared by all 12 layers (eras, ghosts, today's ice, 1850 limit), so a tile is never traced twice.
+//  • Each layer turns the index into pixels with a single cheap loop: no polygon work
+//    on the main thread, so toggling or scrubbing never blocks the UI.
+//  • Empty tiles become a shared 1×1 texture (saves GPU memory).
+//  • Layers are never hidden via `show` (Cesium would drop and re-request all tiles);
+//    visibility is controlled with `alpha` only.
 
 export const SWISS_RECT_DEG = [5.9, 45.75, 10.55, 47.85];
 const TILE = 256;
-const MAX_LEVEL = 14;
+const MAX_LEVEL = 13; // ≈ 6 m/px; Cesium upsamples beyond this
+const CACHE_TILES = 700; // × 64 KB index ≈ 45 MB
+const MAX_IN_FLIGHT = 24;
 
-// ---------- polygon store with a coarse grid index ----------
-const CELL = 0.05; // degrees
+// Land uncovered in each interval: an ORDINAL ramp in one hue (ember), oldest → newest,
+// newest brightest (recent loss is the news). Validated with the dataviz ordinal checks
+// against the dark relief (#2a2c30): monotone lightness, adjacent ΔL ≥ 0.06, single hue,
+// oldest step ≥ 2:1 contrast (2.3:1) so even 1850–1931 losses stay visible.
+export const ERA_COLORS = ["#a04a32", "#bb5a30", "#d47136", "#ec9048", "#ffb874"];
+export const ICE_COLOR = "#8fe3ff"; // glacial cyan (today's ice)
+export const ICE_GLOW = "#c9f3ff"; // highlights on the ice
 
-export class PolygonSet {
-  constructor(raw) {
-    // raw: [[bbox, ring, ring...], ...] — ring is a flat lon/lat array
-    this.polys = raw.map((p) => ({
-      bbox: p[0],
-      rings: p.slice(1).map((r) => Float64Array.from(r)),
-    }));
-    this.grid = new Map();
-    this.polys.forEach((p, i) => {
-      const [w, s, e, n] = p.bbox;
-      for (let gx = Math.floor(w / CELL); gx <= Math.floor(e / CELL); gx++) {
-        for (let gy = Math.floor(s / CELL); gy <= Math.floor(n / CELL); gy++) {
-          const k = gx * 10000 + gy;
-          let a = this.grid.get(k);
-          if (!a) this.grid.set(k, (a = []));
-          a.push(i);
-        }
-      }
+const hexRgb = (h) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16));
+
+// ---------------------------------------------------------------- worker pool + cache
+class TileIndexService {
+  constructor(url) {
+    const n = Math.min(3, Math.max(1, (navigator.hardwareConcurrency || 4) >> 1));
+    this.workers = [];
+    this.pending = new Map();
+    this.cache = new Map();
+    this.nextId = 1;
+    this.rr = 0;
+    this.inFlight = 0;
+    // outlines are fetched ONCE here and a copy is handed to each worker
+    const data = fetch(url).then((r) => {
+      if (!r.ok) throw new Error(`${url}: ${r.status}`);
+      return r.arrayBuffer();
     });
-  }
-
-  query(w, s, e, n) {
-    const out = new Set();
-    for (let gx = Math.floor(w / CELL); gx <= Math.floor(e / CELL); gx++) {
-      for (let gy = Math.floor(s / CELL); gy <= Math.floor(n / CELL); gy++) {
-        const a = this.grid.get(gx * 10000 + gy);
-        if (!a) continue;
-        for (const i of a) {
-          const b = this.polys[i].bbox;
-          if (b[2] >= w && b[0] <= e && b[3] >= s && b[1] <= n) out.add(i);
+    for (let i = 0; i < n; i++) {
+      const w = new Worker(new URL("./raster-worker.js", import.meta.url));
+      w.onmessage = (ev) => {
+        const m = ev.data;
+        if (m.type === "eraSpots") {
+          this.pending.get(m.id)?.resolve(m.spots);
+          this.pending.delete(m.id);
+          return;
         }
-      }
+        if (m.type === "outline") {
+          this.pending.get(m.id)?.resolve({ props: m.props, rings: m.rings, polys: m.polys });
+          this.pending.delete(m.id);
+          return;
+        }
+        if (m.type === "pick") {
+          this.pending.get(m.id)?.resolve(m.props);
+          this.pending.delete(m.id);
+          return;
+        }
+        if (m.type !== "tile") return;
+        const p = this.pending.get(m.id);
+        this.pending.delete(m.id);
+        this.inFlight--;
+        p?.resolve({ idx: m.idx, mask: m.mask });
+      };
+      data.then((buf) => w.postMessage({ type: "init", buf: buf.slice(0) }));
+      this.workers.push(w);
     }
-    return [...out].map((i) => this.polys[i]);
+  }
+
+  /** Which SGI2023 glacier (properties) lies at lon/lat? Resolves null if none. */
+  pick(lon, lat) {
+    const id = this.nextId++;
+    const promise = new Promise((resolve) => this.pending.set(id, { resolve }));
+    this.workers[0].postMessage({
+      type: "pick",
+      id,
+      lon,
+      lat,
+      url: new URL("./public/data/glaciers.geojson", location.href).href,
+    });
+    return promise;
+  }
+
+  /** Best label spot per era of uncovered land inside bbox [w,s,e,n] → [{k, lon, lat}] */
+  eraSpots(bbox, avoid) {
+    const id = this.nextId++;
+    const promise = new Promise((resolve) => this.pending.set(id, { resolve }));
+    this.workers[1 % this.workers.length].postMessage({ type: "eraSpots", id, bbox, avoid });
+    return promise;
+  }
+
+  /** Outline rings + properties of one glacier by SGI id. */
+  outline(sgi) {
+    const id = this.nextId++;
+    const promise = new Promise((resolve) => this.pending.set(id, { resolve }));
+    this.workers[0].postMessage({
+      type: "outline",
+      id,
+      sgi,
+      url: new URL("./public/data/glaciers.geojson", location.href).href,
+    });
+    return promise;
+  }
+
+  /** Returns a promise of {idx, mask}, or undefined if the queue is full (caller retries). */
+  get(x, y, level, rect) {
+    const key = `${level}/${x}/${y}`;
+    const hit = this.cache.get(key);
+    if (hit) {
+      this.cache.delete(key); // LRU: move to the end
+      this.cache.set(key, hit);
+      return hit;
+    }
+    if (this.inFlight >= MAX_IN_FLIGHT) return undefined;
+    const id = this.nextId++;
+    const promise = new Promise((resolve) => this.pending.set(id, { resolve }));
+    this.inFlight++;
+    const w = this.workers[this.rr++ % this.workers.length];
+    w.postMessage({
+      type: "tile",
+      id,
+      w: Cesium.Math.toDegrees(rect.west),
+      s: Cesium.Math.toDegrees(rect.south),
+      e: Cesium.Math.toDegrees(rect.east),
+      n: Cesium.Math.toDegrees(rect.north),
+    });
+    this.cache.set(key, promise);
+    if (this.cache.size > CACHE_TILES) this.cache.delete(this.cache.keys().next().value);
+    return promise;
   }
 }
 
-function tracePolys(ctx, polys, tf) {
-  ctx.beginPath();
-  for (const p of polys) {
-    for (const r of p.rings) {
-      ctx.moveTo((r[0] - tf.w) * tf.sx, (tf.n - r[1]) * tf.sy);
-      for (let i = 2; i < r.length; i += 2) {
-        ctx.lineTo((r[i] - tf.w) * tf.sx, (tf.n - r[i + 1]) * tf.sy);
-      }
-      ctx.closePath();
-    }
-  }
-}
-
-// ---------- textures ----------
-function grainPattern(hex, seed = 1) {
+// ---------------------------------------------------------------- pixel painters
+const EMPTY = (() => {
   const c = document.createElement("canvas");
-  c.width = c.height = 64;
-  const g = c.getContext("2d");
-  g.fillStyle = hex;
-  g.fillRect(0, 0, 64, 64);
-  let s = seed * 9301;
-  const rnd = () => ((s = (s * 9301 + 49297) % 233280) / 233280);
-  for (let i = 0; i < 520; i++) {
-    const v = rnd();
-    g.fillStyle = v > 0.5 ? `rgba(255,240,220,${0.10 * rnd()})` : `rgba(20,6,0,${0.22 * rnd()})`;
-    g.fillRect(rnd() * 64, rnd() * 64, 1 + rnd() * 2, 1 + rnd() * 1.5);
-  }
+  c.width = c.height = 1;
+  return c;
+})();
+
+function toCanvas(img) {
+  const c = document.createElement("canvas");
+  c.width = c.height = TILE;
+  c.getContext("2d").putImageData(img, 0, 0);
   return c;
 }
 
-function hatchPattern(fill, line) {
-  const c = document.createElement("canvas");
-  c.width = c.height = 12;
-  const g = c.getContext("2d");
-  g.fillStyle = fill;
-  g.fillRect(0, 0, 12, 12);
-  g.strokeStyle = line;
-  g.lineWidth = 1.6;
-  g.beginPath();
-  // 45° hatch that tiles seamlessly
-  g.moveTo(-3, 3); g.lineTo(3, -3);
-  g.moveTo(-3, 15); g.lineTo(15, -3);
-  g.moveTo(9, 15); g.lineTo(15, 9);
-  g.stroke();
-  return c;
+/** Is any 4-neighbour (inside the tile) outside the region? */
+function isEdge(idx, i, x, y, inside) {
+  return (
+    (x > 0 && !inside(idx[i - 1])) ||
+    (x < TILE - 1 && !inside(idx[i + 1])) ||
+    (y > 0 && !inside(idx[i - TILE])) ||
+    (y < TILE - 1 && !inside(idx[i + TILE]))
+  );
 }
 
-// ---------- imagery provider ----------
-class CanvasPolygonProvider {
-  constructor({ paint, erase = [], fill, stroke, strokeWidth = 1.2, minPx = 0 }) {
-    this.paint = paint;
-    this.erase = erase;
-    this.fill = fill; // canvas (pattern source) or css colour
-    this.stroke = stroke;
-    this.strokeWidth = strokeWidth;
+// Level of detail: from far away each era is a solid fill (otherwise it vanishes at
+// country scale). Up close it becomes a faint wash with a crisp contour at the era's
+// edge, like the former-ice-limit lines of a topographic map: the colour stays readable
+// without large saturated blocks drowning the relief.
+const ERA_WASH = 110; // interior alpha up close (0–255)
+function paintEra(idx, k, level) {
+  const want = k + 1;
+  const [r, g, b] = hexRgb(ERA_COLORS[k]);
+  const contour = level >= 10;
+  const inside = (v) => v === want;
+  const img = new ImageData(TILE, TILE);
+  const d = img.data;
+  for (let y = 0, i = 0; y < TILE; y++) {
+    for (let x = 0; x < TILE; x++, i++) {
+      if (idx[i] !== want) continue;
+      const j = i * 4;
+      d[j] = r;
+      d[j + 1] = g;
+      d[j + 2] = b;
+      d[j + 3] = !contour || isEdge(idx, i, x, y, inside) ? 255 : ERA_WASH;
+    }
+  }
+  return img;
+}
+
+function paintGhost(idx, k, level) {
+  // ice at inventory k, minus today's ice (index 6), which is drawn live on top
+  const from = k + 1;
+  const inside = (v) => v >= from; // today's ice counts as inside: no edge against it
+  const edges = level >= 9;
+  const img = new ImageData(TILE, TILE);
+  const d = img.data;
+  for (let y = 0, i = 0; y < TILE; y++) {
+    for (let x = 0; x < TILE; x++, i++) {
+      const v = idx[i];
+      if (v < from || v === 6) continue;
+      const j = i * 4;
+      if (edges && isEdge(idx, i, x, y, inside)) {
+        d[j] = 225; d[j + 1] = 244; d[j + 2] = 255; d[j + 3] = 220;
+      } else if (((x + y) & 7) < 2) {
+        d[j] = 214; d[j + 1] = 240; d[j + 2] = 255; d[j + 3] = 140;
+      } else {
+        d[j] = 168; d[j + 1] = 214; d[j + 2] = 240; d[j + 3] = 76;
+      }
+    }
+  }
+  return img;
+}
+
+// today's ice: translucent glacial cyan. No baked texture: the hillshade underneath
+// shows through, so the ice takes its shading from the real terrain (icefalls, flow
+// lines, ridges) and glows against the dark relief. A brighter band hugs the outline.
+const ICE_BODY = [80, 208, 255]; // glacial cyan
+const ICE_BODY_A = 160; // the relief's fine shading shows through; lighting adds the rest
+const ICE_EDGE = [205, 244, 255];
+const ICE_EDGE_A = 235;
+function paintIce(idx, level) {
+  const inside = (v) => v === 6;
+  const rim = level >= 9;
+  const img = new ImageData(TILE, TILE);
+  const d = img.data;
+  for (let y = 0, i = 0; y < TILE; y++) {
+    for (let x = 0; x < TILE; x++, i++) {
+      if (idx[i] !== 6) continue;
+      const j = i * 4;
+      if (rim && isEdge(idx, i, x, y, inside)) {
+        d[j] = ICE_EDGE[0]; d[j + 1] = ICE_EDGE[1]; d[j + 2] = ICE_EDGE[2]; d[j + 3] = ICE_EDGE_A;
+        continue;
+      }
+      d[j] = ICE_BODY[0]; d[j + 1] = ICE_BODY[1]; d[j + 2] = ICE_BODY[2]; d[j + 3] = ICE_BODY_A;
+    }
+  }
+  return img;
+}
+
+function paintLimit(idx) {
+  const inside = (v) => v > 0;
+  const img = new ImageData(TILE, TILE);
+  const d = img.data;
+  let any = false;
+  for (let y = 0, i = 0; y < TILE; y++) {
+    for (let x = 0; x < TILE; x++, i++) {
+      if (!idx[i] || !isEdge(idx, i, x, y, inside)) continue;
+      const j = i * 4;
+      d[j] = 235; d[j + 1] = 248; d[j + 2] = 255; d[j + 3] = 150;
+      any = true;
+    }
+  }
+  return any ? img : null;
+}
+
+// ---------------------------------------------------------------- imagery provider
+class IndexLayerProvider {
+  constructor(service, kind, k) {
+    this.service = service;
+    this.kind = kind; // 'era' | 'ghost' | 'limit'
+    this.k = k;
     this.tilingScheme = new Cesium.GeographicTilingScheme();
     this.rectangle = Cesium.Rectangle.fromDegrees(...SWISS_RECT_DEG);
     this.tileWidth = TILE;
@@ -128,111 +279,58 @@ class CanvasPolygonProvider {
     return undefined;
   }
 
-  requestImage(x, y, level) {
-    const r = this.tilingScheme.tileXYToRectangle(x, y, level);
-    const w = Cesium.Math.toDegrees(r.west);
-    const e = Cesium.Math.toDegrees(r.east);
-    const s = Cesium.Math.toDegrees(r.south);
-    const n = Cesium.Math.toDegrees(r.north);
-    const canvas = document.createElement("canvas");
-    canvas.width = TILE;
-    canvas.height = TILE;
-    const ctx = canvas.getContext("2d");
-    const pad = (e - w) * 0.02;
-    const polys = this.paint.flatMap((set) => set.query(w - pad, s - pad, e + pad, n + pad));
-    if (!polys.length) return Promise.resolve(canvas);
+  relevant(mask) {
+    if (this.kind === "era") return (mask & (1 << (this.k + 1))) !== 0;
+    if (this.kind === "ice") return (mask & (1 << 6)) !== 0;
+    if (this.kind === "ghost") {
+      let m = 0;
+      for (let v = this.k + 1; v <= 5; v++) m |= 1 << v;
+      return (mask & m) !== 0;
+    }
+    return mask !== 0;
+  }
 
-    const tf = { w, n, sx: TILE / (e - w), sy: TILE / (n - s) };
-    tracePolys(ctx, polys, tf);
-    if (this.fill instanceof HTMLCanvasElement) {
-      ctx.fillStyle = ctx.createPattern(this.fill, "repeat");
-    } else {
-      ctx.fillStyle = this.fill;
-    }
-    ctx.fill("evenodd");
-    // outlines only where a pixel is small enough (~<60 m) that a line reads as a line
-    if (this.stroke && level >= 10) {
-      ctx.strokeStyle = this.stroke;
-      ctx.lineWidth = level >= 12 ? this.strokeWidth * 1.4 : this.strokeWidth;
-      ctx.stroke();
-    }
-    if (this.erase.length) {
-      ctx.globalCompositeOperation = "destination-out";
-      const er = this.erase.flatMap((set) => set.query(w - pad, s - pad, e + pad, n + pad));
-      if (er.length) {
-        tracePolys(ctx, er, tf);
-        ctx.fillStyle = "#000";
-        ctx.fill("evenodd");
-        // a hair of extra erase hides co-registration slivers between inventories
-        if (level >= 11) {
-          ctx.lineWidth = level >= 13 ? 1.6 : 1.0;
-          ctx.strokeStyle = "#000";
-          ctx.stroke();
-        }
-      }
-      ctx.globalCompositeOperation = "source-over";
-    }
-    return Promise.resolve(canvas);
+  requestImage(x, y, level) {
+    if (this.kind === "limit" && level < 8) return Promise.resolve(EMPTY);
+    const rect = this.tilingScheme.tileXYToRectangle(x, y, level);
+    const p = this.service.get(x, y, level, rect);
+    if (!p) return undefined; // queue full: Cesium retries next frame
+    return p.then(({ idx, mask }) => {
+      if (!this.relevant(mask)) return EMPTY;
+      if (this.kind === "era") return toCanvas(paintEra(idx, this.k, level));
+      if (this.kind === "ghost") return toCanvas(paintGhost(idx, this.k, level));
+      if (this.kind === "ice") return toCanvas(paintIce(idx, level));
+      const img = paintLimit(idx);
+      return img ? toCanvas(img) : EMPTY;
+    });
   }
 }
 
-// ---------- palette ----------
-// Land uncovered in each interval: one hue (ember), dark → bright, newest brightest.
-export const ERA_COLORS = ["#6e2a1c", "#9c3b22", "#c8542a", "#e9793a", "#ffb067"];
-export const ICE_GHOST_FILL = "rgba(168, 214, 240, 0.30)";
-export const ICE_GHOST_LINE = "rgba(214, 240, 255, 0.55)";
-
 /**
  * Build all inventory-driven imagery layers.
- * @param epochs Map year -> PolygonSet (must include 2023)
+ * @param epochYears inventory years, oldest → 2023
+ * @param dataUrl    packed outlines of every inventory, same order (epochs.bin)
  */
-export function addRetreatLayers(viewer, epochs) {
-  const years = [...epochs.keys()].sort((a, b) => a - b);
+export function addRetreatLayers(viewer, epochYears, dataUrl) {
+  const service = new TileIndexService(dataUrl);
   const layers = viewer.imageryLayers;
   const eras = [];
   const ghosts = [];
-
-  // Uncovered land, oldest first so newer bands sit on top
-  for (let i = 0; i < years.length - 1; i++) {
-    const later = years.slice(i + 1).map((y) => epochs.get(y));
-    const provider = new CanvasPolygonProvider({
-      paint: [epochs.get(years[i])],
-      erase: later,
-      fill: grainPattern(ERA_COLORS[i], i + 3),
-    });
-    const layer = layers.addImageryProvider(provider);
+  const add = (kind, k) => {
+    const layer = layers.addImageryProvider(new IndexLayerProvider(service, kind, k));
     layer.alpha = 0;
-    layer.show = false;
-    eras.push({ from: years[i], to: years[i + 1], layer });
+    return layer;
+  };
+  for (let k = 0; k < epochYears.length - 1; k++) {
+    eras.push({ from: epochYears[k], to: epochYears[k + 1], layer: add("era", k) });
   }
-
-  // Ghost ice for each past inventory (minus today's ice, which is drawn live on top)
-  const hatch = hatchPattern(ICE_GHOST_FILL, ICE_GHOST_LINE);
-  for (let i = 0; i < years.length - 1; i++) {
-    const provider = new CanvasPolygonProvider({
-      paint: [epochs.get(years[i])],
-      erase: [epochs.get(2023)],
-      fill: hatch,
-      stroke: "rgba(225, 244, 255, 0.85)",
-      strokeWidth: 1.1,
-    });
-    const layer = layers.addImageryProvider(provider);
-    layer.alpha = 0;
-    layer.show = false;
-    ghosts.push({ year: years[i], layer });
+  for (let k = 0; k < epochYears.length - 1; k++) {
+    ghosts.push({ year: epochYears[k], layer: add("ghost", k) });
   }
-
-  // The Little-Ice-Age high-water mark: a fine 1850 contour, always present
-  const limit = layers.addImageryProvider(
-    new CanvasPolygonProvider({
-      paint: [epochs.get(years[0])],
-      erase: [],
-      fill: "rgba(0,0,0,0)",
-      stroke: "rgba(235, 248, 255, 0.55)",
-      strokeWidth: 0.9,
-    })
-  );
+  // today's ice on top of everything it covers
+  const ice = add("ice", 0);
+  ice.alpha = 1;
+  const limit = add("limit", 0);
   limit.alpha = 0.8;
-
-  return { years, eras, ghosts, limit };
+  return { years: epochYears, eras, ghosts, ice, limit, pick: (lon, lat) => service.pick(lon, lat), outline: (sgi) => service.outline(sgi), eraSpots: (bbox, avoid) => service.eraSpots(bbox, avoid) };
 }

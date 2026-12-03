@@ -1,61 +1,39 @@
 /* global Cesium */
-// Every view looks (roughly) north, so the map reads north-up like a printed map.
-// Each camera sits south of its subject; the glacier recedes "up the page".
+// Curated viewpoints. Each glacier is framed from below its snout, looking UP the glacier
+// along its flow line: the tongue sits in the foreground, the accumulation basin and the
+// peaks that feed it fill the back of the frame. A moderate oblique pitch (≈ −30°) keeps
+// the whole ice surface readable for data draped on it, while still showing relief.
+//
+//   lon/lat/h  target point (h in real metres; multiplied by the terrain exaggeration)
+//   heading    camera look direction, degrees clockwise from north
+//   pitch      degrees (negative = looking down)
+//   range      metres from the target
+//   sweep      degrees of slow "reveal" rotation after arriving (0 = none)
 
-const V = (lon, lat, h, headingDeg, pitchDeg, range) => ({ lon, lat, h, headingDeg, pitchDeg, range });
+const V = (o) => ({ sweep: 20, ...o });
 
 export const VIEWS = {
-  overview: V(8.25, 46.62, 0, 0, -62, 300000),
-  aletsch: V(8.02, 46.425, 2200, 0, -36, 21000),
-  rhone: V(8.38, 46.578, 2200, 0, -38, 8500),
-  gorner: V(7.75, 45.975, 2600, 0, -36, 15000),
-  morteratsch: V(9.935, 46.428, 2400, 0, -38, 11000),
-  plainemorte: V(7.51, 46.38, 2700, 0, -44, 9500),
+  overview: V({ lon: 8.25, lat: 46.62, h: 0, heading: 0, pitch: -62, range: 300000, sweep: 0 }),
+  // flows N → S from Konkordiaplatz: look north up the tongue toward the Jungfrau
+  aletsch: V({ sgi: "B36-26", lon: 8.02, lat: 46.448, h: 2500, heading: 12, pitch: -31, range: 31000 }),
+  // flows N → S into the Gletsch valley: look north at the icefall and the Dammastock
+  rhone: V({ sgi: "B43-03", lon: 8.392, lat: 46.598, h: 2500, heading: 8, pitch: -33, range: 15500 }),
+  // flows E → W toward Zermatt: look east at the Monte Rosa massif
+  gorner: V({ sgi: "B56-07", lon: 7.772, lat: 45.962, h: 2500, heading: 98, pitch: -34, range: 22500 }),
+  // flows S → N toward Pontresina: look south at Piz Bernina
+  morteratsch: V({ sgi: "E22-03", lon: 9.93, lat: 46.426, h: 2300, heading: 188, pitch: -33, range: 15000 }),
+  // flat plateau glacier: look NNW across the ice toward the Wildstrubel
+  plainemorte: V({ sgi: "A55f-03", lon: 7.513, lat: 46.385, h: 2700, heading: 340, pitch: -34, range: 9000 }),
 };
 
-export function flyTo(viewer, key, duration = 2.4) {
-  const v = VIEWS[key];
-  if (!v) return Promise.resolve();
-  return new Promise((resolve) => {
-    viewer.camera.flyToBoundingSphere(
-      // target height follows the terrain exaggeration so the subject stays centred
-      new Cesium.BoundingSphere(Cesium.Cartesian3.fromDegrees(v.lon, v.lat, v.h * viewer.scene.verticalExaggeration), 10),
-      {
-        offset: new Cesium.HeadingPitchRange(
-          Cesium.Math.toRadians(v.headingDeg),
-          Cesium.Math.toRadians(v.pitchDeg),
-          v.range
-        ),
-        duration,
-        complete: resolve,
-        cancel: resolve,
-      }
-    );
-  });
-}
+export const viewKeyForSgi = (sgi) => Object.keys(VIEWS).find((k) => VIEWS[k].sgi === sgi) ?? null;
 
+/** Jump (no animation) to a view. */
 export function setView(viewer, key) {
   const v = VIEWS[key];
   viewer.camera.lookAt(
     Cesium.Cartesian3.fromDegrees(v.lon, v.lat, v.h * viewer.scene.verticalExaggeration),
-    new Cesium.HeadingPitchRange(Cesium.Math.toRadians(v.headingDeg), Cesium.Math.toRadians(v.pitchDeg), v.range)
+    new Cesium.HeadingPitchRange(Cesium.Math.toRadians(v.heading), Cesium.Math.toRadians(v.pitch), v.range)
   );
   viewer.camera.lookAtTransform(Cesium.Matrix4.IDENTITY);
-}
-
-/** Rotate to north-up around the point at the screen centre, keeping distance and tilt. */
-export function northUp(viewer) {
-  const scene = viewer.scene;
-  const cam = viewer.camera;
-  const center = new Cesium.Cartesian2(scene.canvas.clientWidth / 2, scene.canvas.clientHeight / 2);
-  const target = scene.pickPosition(center) || cam.pickEllipsoid(center);
-  if (!target) {
-    cam.flyTo({ destination: cam.positionWC, orientation: { heading: 0, pitch: cam.pitch, roll: 0 }, duration: 0.8 });
-    return;
-  }
-  const range = Cesium.Cartesian3.distance(cam.positionWC, target);
-  cam.flyToBoundingSphere(new Cesium.BoundingSphere(target, 1), {
-    offset: new Cesium.HeadingPitchRange(0, cam.pitch, range),
-    duration: 0.9,
-  });
 }
