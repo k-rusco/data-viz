@@ -6,6 +6,7 @@ import { createLandText } from "./src/landtext.js";
 import { Timeline } from "./src/timeline.js";
 import { VIEWS, setView, viewKeyForSgi } from "./src/views.js";
 import { CameraDirector } from "./src/camera.js";
+import { displayName } from "./src/names.js";
 
 const EPOCH_YEARS = [1850, 1931, 1973, 2010, 2016, 2023];
 const ERA_MAX_ALPHA = 0.88; // up close the era fill is a faint wash + contour (see raster.js)
@@ -208,8 +209,8 @@ async function main() {
     styleLabel(e, {
       size: area >= 20 ? 12.5 : 11.5,
       fill: "#b9ccd8",
+      weight: 700,
       far: glacierLabelReach(area),
-      display: true,
     });
   });
   placesDs.entities.values.forEach((e) => {
@@ -315,6 +316,7 @@ async function main() {
       if (focus.sgi) {
         applyFocus(null);
         markView(null);
+        syncSearchField(null);
       }
       return;
     }
@@ -325,6 +327,7 @@ async function main() {
     if (props && props.area_km2 >= 0.5) {
       applyFocus(props.sgi_id);
       markView(viewKeyForSgi(props.sgi_id));
+      syncSearchField(props.sgi_id);
     }
   });
 
@@ -332,19 +335,208 @@ async function main() {
   document.querySelectorAll(".chip").forEach((chip) =>
     chip.addEventListener("click", () => setLayer(chip.dataset.layer, !on[chip.dataset.layer]))
   );
-  // glacier switcher: highlight the active place
+
+  // glacier search + recommendation tags
+  const TAG_LABELS = {
+    overview: "All Alps",
+    aletsch: "Aletsch",
+    rhone: "Rhône",
+    gorner: "Gorner",
+    morteratsch: "Morteratsch",
+    plainemorte: "Plaine Morte",
+  };
+  const fold = (s) =>
+    String(s || "")
+      .normalize("NFD")
+      .replace(/\p{M}/gu, "")
+      .toLowerCase();
+  const catalog = labelsDs.entities.values
+    .map((e) => {
+      const name = e.properties?.name?.getValue?.(now) ?? e.name;
+      const sgi = e.properties?.sgi_id?.getValue?.(now);
+      const area = Number(e.properties?.area_km2?.getValue?.(now) ?? 0);
+      const p = e.position?.getValue(now);
+      if (!name || !sgi || !p) return null;
+      const c = Cesium.Cartographic.fromCartesian(p);
+      const short = displayName(name);
+      return {
+        name: String(name),
+        short,
+        sgi: String(sgi),
+        area,
+        lon: Cesium.Math.toDegrees(c.longitude),
+        lat: Cesium.Math.toDegrees(c.latitude),
+        needle: fold(short),
+      };
+    })
+    .filter(Boolean)
+    .sort((a, b) => b.area - a.area || a.short.localeCompare(b.short));
+  const bySgi = new Map(catalog.map((g) => [g.sgi, g]));
+
+  const searchInput = document.getElementById("glacierSearch");
+  const suggestEl = document.getElementById("glacierSuggest");
   const viewBtns = document.querySelectorAll("[data-view]");
+  let suggestItems = [];
+  let suggestIndex = -1;
+  let activeSgi = null;
+
   const markView = (key) =>
     viewBtns.forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.view === key)));
+
+  const syncSearchField = (sgi, key = viewKeyForSgi(sgi)) => {
+    activeSgi = sgi || null;
+    if (!sgi) {
+      if (document.activeElement !== searchInput) searchInput.value = "";
+      return;
+    }
+    if (document.activeElement === searchInput) return;
+    const g = bySgi.get(sgi);
+    searchInput.value = g?.short ?? TAG_LABELS[key] ?? "";
+  };
+
+  const tagsEl = document.querySelector(".places-tags");
+  const hideSuggest = () => {
+    suggestEl.hidden = true;
+    suggestEl.innerHTML = "";
+    suggestItems = [];
+    suggestIndex = -1;
+    searchInput.setAttribute("aria-expanded", "false");
+    tagsEl?.classList.remove("dimmed");
+  };
+
+  const renderSuggest = (items, query) => {
+    suggestItems = items;
+    suggestIndex = items.length ? 0 : -1;
+    if (!items.length) {
+      hideSuggest();
+      return;
+    }
+    const q = fold(query);
+    suggestEl.innerHTML = items
+      .map((g, i) => {
+        let label = g.short;
+        if (q) {
+          const hit = g.needle.indexOf(q);
+          if (hit >= 0) {
+            const end = hit + q.length;
+            label = `${g.short.slice(0, hit)}<mark>${g.short.slice(hit, end)}</mark>${g.short.slice(end)}`;
+          }
+        }
+        const area = g.area >= 10 ? g.area.toFixed(0) : g.area.toFixed(1);
+        return `<li role="option" id="glacierOpt${i}" aria-selected="${i === 0}" data-i="${i}"><span class="suggest-name">${label}</span><span class="suggest-meta">${area} km²</span></li>`;
+      })
+      .join("");
+    suggestEl.hidden = false;
+    searchInput.setAttribute("aria-expanded", "true");
+    tagsEl?.classList.add("dimmed");
+  };
+
+  const filterGlaciers = (query) => {
+    const q = fold(query.trim());
+    if (!q) return catalog.slice(0, 8);
+    const scored = [];
+    for (const g of catalog) {
+      const i = g.needle.indexOf(q);
+      if (i < 0) continue;
+      const wordPrefix = g.needle.split(/[\s/-]+/).some((w) => w.startsWith(q));
+      // name prefix > word prefix > substring; break ties by area
+      const rank = i === 0 ? 0 : wordPrefix ? 25 : 100 + i;
+      scored.push({ g, score: rank - Math.min(g.area, 80) * 0.05 });
+    }
+    scored.sort((a, b) => a.score - b.score || a.g.short.localeCompare(b.g.short));
+    return scored.slice(0, 8).map((s) => s.g);
+  };
+
+  const moveSuggest = (delta) => {
+    if (!suggestItems.length) return;
+    suggestIndex = (suggestIndex + delta + suggestItems.length) % suggestItems.length;
+    [...suggestEl.children].forEach((li, i) => {
+      li.setAttribute("aria-selected", String(i === suggestIndex));
+      if (i === suggestIndex) li.scrollIntoView({ block: "nearest" });
+    });
+    // progressive fill: show the highlighted name while browsing
+    searchInput.value = suggestItems[suggestIndex].short;
+  };
+
+  async function goToGlacier(entry) {
+    if (!entry) return;
+    hideSuggest();
+    searchInput.value = entry.short;
+    activeSgi = entry.sgi;
+    const key = viewKeyForSgi(entry.sgi);
+    markView(key);
+    if (key) {
+      director.flyToView(key);
+      setFocus(VIEWS[key].sgi ?? null);
+      return;
+    }
+    const props = await retreatLayers.pick(entry.lon, entry.lat);
+    if (props?._bbox) director.frameGlacier(props);
+    else {
+      // fall back: frame from the label point using area as a size hint
+      const span = Math.sqrt(Math.max(entry.area, 0.2)) * 0.018;
+      director.frameGlacier({
+        _bbox: [entry.lon - span, entry.lat - span * 0.7, entry.lon + span, entry.lat + span * 0.7],
+        masl_mean: 2800,
+      });
+    }
+    setFocus(entry.sgi);
+  }
+
+  function goToView(key) {
+    hideSuggest();
+    markView(key);
+    director.flyToView(key);
+    const sgi = VIEWS[key].sgi ?? null;
+    activeSgi = sgi;
+    searchInput.value = sgi ? TAG_LABELS[key] ?? bySgi.get(sgi)?.short ?? "" : "";
+    searchInput.blur();
+    setFocus(sgi);
+  }
+
   markView("overview");
   viewBtns.forEach((b) =>
-    b.addEventListener("click", () => {
-      markView(b.dataset.view);
-      b.scrollIntoView({ block: "nearest", inline: "center", behavior: "smooth" });
-      director.flyToView(b.dataset.view);
-      setFocus(VIEWS[b.dataset.view].sgi ?? null);
-    })
+    b.addEventListener("click", () => goToView(b.dataset.view))
   );
+
+  searchInput.addEventListener("focus", () => {
+    renderSuggest(filterGlaciers(searchInput.value), searchInput.value);
+  });
+  searchInput.addEventListener("input", () => {
+    renderSuggest(filterGlaciers(searchInput.value), searchInput.value);
+  });
+  searchInput.addEventListener("keydown", (e) => {
+    if (e.key === "ArrowDown") {
+      e.preventDefault();
+      if (suggestEl.hidden) {
+        renderSuggest(filterGlaciers(searchInput.value), searchInput.value);
+        if (suggestItems[0]) searchInput.value = suggestItems[0].short;
+      } else moveSuggest(1);
+    } else if (e.key === "ArrowUp") {
+      e.preventDefault();
+      if (!suggestEl.hidden) moveSuggest(-1);
+    } else if (e.key === "Enter") {
+      e.preventDefault();
+      const pick = suggestItems[suggestIndex] ?? filterGlaciers(searchInput.value)[0];
+      if (pick) goToGlacier(pick);
+    } else if (e.key === "Escape") {
+      e.preventDefault();
+      if (!suggestEl.hidden) hideSuggest();
+      else {
+        searchInput.value = activeSgi ? bySgi.get(activeSgi)?.short ?? "" : "";
+        searchInput.blur();
+      }
+    }
+  });
+  suggestEl.addEventListener("pointerdown", (e) => {
+    const li = e.target.closest("li[data-i]");
+    if (!li) return;
+    e.preventDefault();
+    goToGlacier(suggestItems[Number(li.dataset.i)]);
+  });
+  document.addEventListener("pointerdown", (e) => {
+    if (!suggestEl.hidden && !suggestEl.contains(e.target) && !searchInput.contains(e.target)) hideSuggest();
+  });
   // all map controls live in one panel behind a sticky toggle; open/closed is remembered
   const panelBtn = document.getElementById("panelToggle");
   const panel = document.getElementById("panel");
@@ -372,6 +564,7 @@ async function main() {
     if (props) {
       setFocus(props.sgi_id);
       markView(viewKeyForSgi(props.sgi_id));
+      syncSearchField(props.sgi_id);
     }
   }, Cesium.ScreenSpaceEventType.LEFT_CLICK);
 
@@ -383,12 +576,19 @@ async function main() {
     if (!props?._bbox) return director.zoomAt(px, 1.1);
     const key = viewKeyForSgi(props.sgi_id);
     markView(key);
+    syncSearchField(props.sgi_id, key);
     if (key) director.flyToView(key);
     else director.frameGlacier(props);
     setFocus(props.sgi_id);
   }, Cesium.ScreenSpaceEventType.LEFT_DOUBLE_CLICK);
   window.addEventListener("keydown", (e) => {
-    if (e.key === "Escape" && !panel.hidden) setPanel(false);
+    if (e.key === "Escape") {
+      if (!suggestEl.hidden) {
+        hideSuggest();
+        return;
+      }
+      if (!panel.hidden) setPanel(false);
+    }
     if ((e.key === "o" || e.key === "O") && !e.metaKey && !e.ctrlKey && e.target === document.body) director.toggleOrbit();
   });
   // clicking outside the panel closes it

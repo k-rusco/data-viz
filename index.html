@@ -29,24 +29,44 @@
       </div>
     </section>
 
-    <!-- Glacier switcher: always visible, top centre -->
+    <!-- Glacier search + curated recommendations, top centre -->
     <nav class="places" aria-label="Glaciers">
-      <button type="button" data-view="overview" aria-pressed="true">All Alps</button>
-      <button type="button" data-view="aletsch" aria-pressed="false">Aletsch</button>
-      <button type="button" data-view="rhone" aria-pressed="false">Rhône</button>
-      <button type="button" data-view="gorner" aria-pressed="false">Gorner</button>
-      <button type="button" data-view="morteratsch" aria-pressed="false">Morteratsch</button>
-      <button type="button" data-view="plainemorte" aria-pressed="false">Plaine Morte</button>
-      <span class="places-sep" aria-hidden="true"></span>
-      <button type="button" id="orbit" class="orbit-btn" aria-pressed="false" aria-label="Orbit around the glacier" title="Orbit (O)">
-        <svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
-          <ellipse cx="12" cy="13" rx="9" ry="4.2"/>
-          <path d="M12 4.5 L15 9.5 H9 Z" fill="currentColor" stroke="none"/>
-          <path d="M18.6 10.4 L21 13 L17.8 13.6"/>
-        </svg>
-      </button>
+      <div class="places-bar">
+        <label class="places-search">
+          <svg class="places-search-icon" viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="11" cy="11" r="6.5"/>
+            <path d="M16.2 16.2 L20 20"/>
+          </svg>
+          <input
+            type="search"
+            id="glacierSearch"
+            placeholder="Search glaciers…"
+            autocomplete="off"
+            spellcheck="false"
+            aria-autocomplete="list"
+            aria-controls="glacierSuggest"
+            aria-expanded="false"
+          />
+        </label>
+        <ul id="glacierSuggest" class="places-suggest" role="listbox" hidden></ul>
+        <button type="button" id="orbit" class="orbit-btn" aria-pressed="false" aria-label="Orbit around the glacier" title="Orbit (O)">
+          <svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+            <ellipse cx="12" cy="13" rx="9" ry="4.2"/>
+            <path d="M12 4.5 L15 9.5 H9 Z" fill="currentColor" stroke="none"/>
+            <path d="M18.6 10.4 L21 13 L17.8 13.6"/>
+          </svg>
+        </button>
+      </div>
+      <div class="places-tags" role="group" aria-label="Suggested glaciers">
+        <button type="button" class="place-tag" data-view="overview" aria-pressed="true">All Alps</button>
+        <button type="button" class="place-tag" data-view="aletsch" aria-pressed="false">Aletsch</button>
+        <button type="button" class="place-tag" data-view="rhone" aria-pressed="false">Rhône</button>
+        <button type="button" class="place-tag" data-view="gorner" aria-pressed="false">Gorner</button>
+        <button type="button" class="place-tag" data-view="morteratsch" aria-pressed="false">Morteratsch</button>
+        <button type="button" class="place-tag" data-view="plainemorte" aria-pressed="false">Plaine Morte</button>
+      </div>
     </nav>
-    <p class="hint" id="hint">Click a glacier to see what it lost · double-click to fly in · scroll to glide · <kbd>O</kbd> to orbit</p>
+    <p class="hint" id="hint">Search a glacier · click the ice to see what it lost · double-click to fly in · <kbd>O</kbd> to orbit</p>
 
     <!-- Map layers: icon button, bottom right above the timeline -->
     <div class="controls">

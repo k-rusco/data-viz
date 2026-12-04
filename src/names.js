@@ -2,7 +2,7 @@
 // Glacier name titles — bold white billboards that always face the camera
 // (same visual language as the tongue-retreat km headlines).
 
-const FONT = '"GhostsExtended", "GhostsGrotesk", system-ui, sans-serif';
+const FONT = '"GhostsGrotesk", system-ui, sans-serif';
 const FADE_MS = 280;
 
 /** Short label: drop the "/ parent system" suffix used for tributaries. */
@@ -24,7 +24,7 @@ export function nameTitleImage(name, tier = "major") {
   const dpr = 2;
 
   const measure = document.createElement("canvas").getContext("2d");
-  measure.font = `800 ${nameSize}px ${FONT}`;
+  measure.font = `700 ${nameSize}px ${FONT}`;
   const nameW = Math.ceil(measure.measureText(text).width);
 
   const W = nameW + padX * 2;
@@ -42,7 +42,7 @@ export function nameTitleImage(name, tier = "major") {
   g.textAlign = "center";
   g.textBaseline = "middle";
   g.fillStyle = "#ffffff";
-  g.font = `800 ${nameSize}px ${FONT}`;
+  g.font = `700 ${nameSize}px ${FONT}`;
   g.fillText(text, W / 2, H / 2);
 
   return { canvas: c, width: W, height: H };

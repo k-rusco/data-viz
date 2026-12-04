@@ -65,6 +65,8 @@ strong, b {
 
 /* Explicit body face on UI chrome (do not rely on inheritance alone). */
 .places button,
+.places-search input,
+.places-suggest,
 .chip,
 .hint,
 .credit,
@@ -164,7 +166,7 @@ strong, b {
   color: rgba(242, 240, 235, 0.72);
 }
 
-/* ---------- glacier switcher (top centre) ---------- */
+/* ---------- glacier search + recommendations (top centre) ---------- */
 .places {
   position: fixed;
   z-index: 6;
@@ -172,47 +174,161 @@ strong, b {
   left: 50%;
   transform: translateX(-50%);
   display: flex;
-  gap: 2px;
+  flex-direction: column;
+  gap: 8px;
+  width: min(460px, calc(100vw - 32px));
+  pointer-events: none;
+}
+.places > * { pointer-events: auto; }
+.places-bar {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  gap: 4px;
   padding: 4px;
-  max-width: calc(100vw - 32px);
-  overflow-x: auto;
-  scrollbar-width: none;
   border-radius: 999px;
   border: 1px solid var(--line);
-  background: rgba(12, 14, 17, 0.7);
+  background: rgba(12, 14, 17, 0.72);
   backdrop-filter: blur(14px);
   box-shadow: 0 8px 30px rgba(0, 0, 0, 0.35);
 }
-.places::-webkit-scrollbar { display: none; }
-.places button {
-  appearance: none;
+.places-search {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1;
+  min-width: 0;
+  padding: 0 6px 0 12px;
+}
+.places-search-icon {
   flex: none;
+  color: var(--faint);
+  opacity: 0.85;
+}
+.places-search input {
+  appearance: none;
+  flex: 1;
+  min-width: 0;
+  width: 100%;
   border: none;
   background: transparent;
+  padding: 8px 4px;
+  font-size: 0.86rem;
+  font-weight: 400;
+  letter-spacing: 0.01em;
+  color: var(--text);
+  outline: none;
+}
+.places-search input::placeholder { color: var(--faint); }
+.places-search input::-webkit-search-cancel-button { appearance: none; }
+.places-suggest {
+  position: absolute;
+  z-index: 2;
+  top: calc(100% + 6px);
+  left: 0;
+  right: 0;
+  margin: 0;
+  padding: 6px;
+  list-style: none;
+  border-radius: 16px;
+  border: 1px solid var(--line);
+  background: rgba(12, 14, 17, 0.92);
+  backdrop-filter: blur(16px);
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.45);
+  max-height: min(320px, 48vh);
+  overflow-y: auto;
+  scrollbar-width: thin;
+}
+.places-suggest[hidden] { display: none; }
+.places-suggest li {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 9px 12px;
+  border-radius: 10px;
+  font-size: 0.84rem;
+  color: var(--text);
+  cursor: pointer;
+}
+.places-suggest li[aria-selected="true"],
+.places-suggest li:hover {
+  background: rgba(220, 233, 240, 0.12);
+}
+.places-suggest .suggest-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.places-suggest .suggest-meta {
+  flex: none;
+  font-size: 0.72rem;
+  color: var(--faint);
+  font-variant-numeric: tabular-nums;
+}
+.places-suggest mark {
+  background: transparent;
+  color: var(--ice-hi);
+  font-weight: 700;
+}
+.places-tags {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 4px;
+  max-width: 100%;
+  transition: opacity 0.18s ease;
+}
+.places-tags.dimmed {
+  opacity: 0.22;
+  pointer-events: none;
+}
+.place-tag {
+  appearance: none;
+  flex: none;
+  border: 1px solid var(--line);
+  background: rgba(12, 14, 17, 0.55);
+  backdrop-filter: blur(10px);
   border-radius: 999px;
-  padding: 8px 15px;
-  font-size: 0.8rem;
+  padding: 5px 11px;
+  font-size: 0.72rem;
   font-weight: 400;
   letter-spacing: 0.01em;
   color: var(--faint);
   cursor: pointer;
   white-space: nowrap;
-  transition: color 0.2s, background 0.2s;
+  transition: color 0.2s, background 0.2s, border-color 0.2s;
 }
-.places button:hover { color: var(--text); background: rgba(255, 255, 255, 0.06); }
-.places button[aria-pressed="true"] {
+.place-tag:hover { color: var(--text); background: rgba(255, 255, 255, 0.08); }
+.place-tag[aria-pressed="true"] {
   color: #0d0f12;
   background: #dce9f0;
+  border-color: transparent;
   font-weight: 700;
 }
-.places-sep { flex: none; width: 1px; margin: 6px 4px; background: var(--line); }
-.places .orbit-btn { display: grid; place-items: center; padding: 0; width: 34px; }
+.places .orbit-btn {
+  appearance: none;
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  border: none;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--faint);
+  cursor: pointer;
+  transition: color 0.2s, background 0.2s;
+}
+.places .orbit-btn:hover { color: var(--text); background: rgba(255, 255, 255, 0.06); }
+.places .orbit-btn[aria-pressed="true"] {
+  color: #0d0f12;
+  background: #dce9f0;
+}
 .places .orbit-btn[aria-pressed="true"] svg { animation: orbit-spin 2.4s linear infinite; }
 @keyframes orbit-spin { 50% { transform: rotate(-12deg); } }
 .hint {
   position: fixed;
   z-index: 5;
-  top: 70px;
+  top: 108px;
   left: 50%;
   transform: translateX(-50%);
   margin: 0;
@@ -240,7 +356,11 @@ strong, b {
 #loading p {
   font-weight: 400;
 }
-.places button:focus-visible { outline: 2px solid rgba(220, 234, 242, 0.7); outline-offset: 1px; }
+.places button:focus-visible,
+.places-search input:focus-visible {
+  outline: 2px solid rgba(220, 234, 242, 0.7);
+  outline-offset: 1px;
+}
 
 /* ---------- layers (bottom right, above the timeline) ---------- */
 .controls {
@@ -487,9 +607,10 @@ strong, b {
 /* ---------- small screens ---------- */
 @media (max-width: 760px) {
   .title { top: 14px; left: 16px; }
-  .places { top: 62px; }
+  .places { top: 58px; width: calc(100vw - 24px); gap: 6px; }
   .hint { display: none; }
-  .places button { padding: 7px 12px; font-size: 0.74rem; }
+  .places-search input { font-size: 0.82rem; padding: 7px 2px; }
+  .place-tag { padding: 4px 9px; font-size: 0.68rem; }
   .controls { right: 16px; bottom: 146px; }
   .chip { padding: 4px 10px 4px 6px; font-size: 0.72rem; }
   .readout { left: 16px; bottom: 144px; gap: 12px; }
