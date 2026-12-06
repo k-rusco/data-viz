@@ -7,9 +7,10 @@
 //    surface used to be. It GROWS WITH THE TIMELINE: between the survey years the loss
 //    is spread with the yearly mass-balance record (the timeline's stripes).
 //  • big lettering painted on the land (src/landtext.js) carries the numbers:
-//      on the ice:          "−66 m"   ice thickness lost since the survey started
+//      on the ice:          "78.9 km²" the glacier's surface at the timeline's year (always the
+//                           headline), with the thickness lost ("−66 m") in small type below
 //      on the valley floor: "−3.32 km" front retreat (GLAMOS length-change series, by year)
-//      in each era's patch: "MELTED 1850–1931", so the map is its own legend
+//      in each era's patch: "No more ice from 1931", so the map is its own legend
 //
 // Everything else stays context (no labels, no walls), so the scene never clutters.
 import { ICE_COLOR, ICE_GLOW } from "./raster.js";
@@ -144,13 +145,11 @@ export function createFocus(viewer, { thinGeo, outline, eraSpots, retreat, epoch
     const y = year;
     if (sc.thick) {
       const t = sc.thick;
-      const share = lossShare(y, t.start, t.end);
-      t.share = share;
-      const m = Math.round(t.loss * share);
-      t.text?.setShow(y >= t.start + 0.5);
-      t.text?.setLines(thickLines(m, t, y));
-      t.wall?.setShare(share);
+      t.share = lossShare(y, t.start, t.end);
+      t.wall?.setShare(t.share);
     }
+    // the headline on the ice is always the glacier's surface at the timeline's year
+    if (sc.area) sc.area.text.setLines(areaLines(sc.area, sc.thick, y));
     if (sc.retreat) {
       const r = sc.retreat;
       const km = Math.abs(interp(r.series, y)) / 1000;
@@ -161,22 +160,34 @@ export function createFocus(viewer, { thinGeo, outline, eraSpots, retreat, epoch
     for (const e of sc.eras) e.text.fade(e.revealed && y >= e.to);
   }
 
-  const thickLines = (m, t, y) => [
-    { text: `−${m} m`, size: 1, weight: 750 },
-    {
-      text: y >= t.end ? `ICE THICKNESS LOST ${t.start}–${t.end}` : `ICE THICKNESS LOST SINCE ${t.start}`,
-      size: 0.27,
-      weight: 750,
-      spacing: 0.06,
-    },
-    {
-      text: `≈ ${Math.max(1, Math.round(m / 3))} ${Math.round(m / 3) > 1 ? "STOREYS" : "STOREY"} · WALL DRAWN ×${WALL_GAIN}`,
-      size: 0.2,
-      weight: 700,
-      spacing: 0.08,
-      alpha: 0.8,
-    },
-  ];
+  const fmtArea = (a) => a.toFixed(a < 10 ? 2 : 1);
+  /** headline = the glacier's surface (km²) at year y; the thickness survey, if any, goes below it */
+  const areaLines = (a, t, y) => {
+    const lines = [
+      { text: `${fmtArea(interp(a.series, y))} km²`, size: 1, weight: 750 },
+      { text: `GLACIER SURFACE IN ${Math.round(y)}`, size: 0.27, weight: 750, spacing: 0.06 },
+    ];
+    if (t && y >= t.start + 0.5) {
+      const m = Math.round(t.loss * t.share);
+      lines.push(
+        {
+          text: `−${m} m ICE THICKNESS LOST ${y >= t.end ? `${t.start}–${t.end}` : `SINCE ${t.start}`}`,
+          size: 0.2,
+          weight: 700,
+          spacing: 0.06,
+          alpha: 0.85,
+        },
+        {
+          text: `≈ ${Math.max(1, Math.round(m / 3))} ${Math.round(m / 3) > 1 ? "STOREYS" : "STOREY"} · WALL DRAWN ×${WALL_GAIN}`,
+          size: 0.2,
+          weight: 700,
+          spacing: 0.08,
+          alpha: 0.7,
+        }
+      );
+    }
+    return lines;
+  };
   const retreatLines = (km, r) => [
     { text: `−${km.toFixed(2)} km`, size: 1, weight: 750 },
     { text: `FRONT RETREAT SINCE ${r.start}`, size: 0.27, weight: 750, spacing: 0.06 },
@@ -185,11 +196,11 @@ export function createFocus(viewer, { thinGeo, outline, eraSpots, retreat, epoch
 
   // ---------------------------------------------------------------- build
   async function build(sgi, my) {
-    const { props, rings, polys } = await outline(sgi);
+    const { props, rings, polys, areas = [] } = await outline(sgi);
     if (my !== token || !props) return;
     const ex = viewer.scene.verticalExaggeration;
     landText.view();
-    scene = { thick: null, retreat: null, eras: [] };
+    scene = { thick: null, retreat: null, eras: [], area: null };
 
     // 1) the subject glows (moderately): a soft brighter fill and a glowing outline
     for (const part of polys ?? []) {
@@ -268,11 +279,15 @@ export function createFocus(viewer, { thinGeo, outline, eraSpots, retreat, epoch
         text: landText.add({
           lon: sp.lon,
           lat: sp.lat,
-          screenPx: 200,
-          minM: 500,
-          maxM: Math.max(1200, sp.depthM * 6),
+          screenPx: 150,
+          minM: 350,
+          maxM: 1000,
           priority: 1 + sp.k * 0.01,
-          lines: [{ text: "No more ice", size: 1, weight: 700, face: "bold" }],
+          group: "noice", // one shared size for every era's label
+          lines: [
+            { text: "No more ice from", size: 1, weight: 700, face: "bold" },
+            { text: String(to), size: 1, weight: 700, face: "bold" },
+          ],
           show: false,
           alpha: 0,
         }),
@@ -285,22 +300,31 @@ export function createFocus(viewer, { thinGeo, outline, eraSpots, retreat, epoch
       }, RISE_MS * 0.8 + sp.k * 260);
     }
 
-    // 5) thickness: the glass wall + the number painted on the ice
+    // 5) the headline painted on the ice: the glacier's surface (km²) at the timeline's year,
+    //    interpolated between the inventories like the national figure in the timeline.
+    //    Inventories that hold no trace of it (it was not mapped yet) repeat the oldest value.
+    const last = epochYears.length - 1;
+    const today = Number(props.area_km2) || 0;
+    const vals = epochYears.map((_, k) => (k === last ? today : areas[k] || 0));
+    const firstKnown = vals.findIndex((v) => v > 0);
+    for (let k = 0; k < firstKnown; k++) vals[k] = vals[firstKnown];
     const thin = thinBySgi.get(sgi);
-    if (thin) {
-      const p = thin.properties;
-      const t = { loss: Math.abs(p.dh), start: p.start, end: p.end, share: 0 };
-      scene.thick = t;
-      t.text = landText.add({
-        lon: iceSpot.lon,
-        lat: iceSpot.lat,
-        screenPx: 300,
-        minM: 1000,
-        maxM: 6000,
-        lines: thickLines(Math.round(t.loss * lossShare(year, t.start, t.end)), t, year),
-        priority: 3,
-        show: false,
-      });
+    const t = thin ? { loss: Math.abs(thin.properties.dh), start: thin.properties.start, end: thin.properties.end, share: 0 } : null;
+    scene.thick = t;
+    if (t) t.share = lossShare(year, t.start, t.end);
+    scene.area = { series: epochYears.map((y, k) => [y, vals[k]]) };
+    scene.area.text = landText.add({
+      lon: iceSpot.lon,
+      lat: iceSpot.lat,
+      screenPx: 300,
+      minM: 1000,
+      maxM: 6000,
+      lines: areaLines(scene.area, t, year),
+      priority: 3,
+    });
+
+    // 6) thickness: the glass wall (its figure sits under the headline)
+    if (t) {
       if (wallsOn) {
         // samples whose terrain tile failed come back without a height: drop them (a NaN
         // height would crash the renderer) and forget the cache so the next focus retries
@@ -310,21 +334,6 @@ export function createFocus(viewer, { thinGeo, outline, eraSpots, retreat, epoch
         if (c.length < all.length) sampled.delete(sgi);
         if (c.length >= 8) t.wall = buildWall(c, t.loss * WALL_GAIN, ex, my);
       }
-    } else {
-      // no thickness survey: the ice's size today, painted on it
-      const area = Number(props.area_km2);
-      landText.add({
-        lon: iceSpot.lon,
-        lat: iceSpot.lat,
-        screenPx: 260,
-        minM: 700,
-        maxM: 4000,
-        priority: 3,
-        lines: [
-          { text: `${area.toFixed(area < 10 ? 2 : 1)} km²`, size: 1, weight: 750 },
-          { text: "OF ICE IN 2023", size: 0.3, weight: 650, spacing: 0.08 },
-        ],
-      });
     }
     applyYear();
   }

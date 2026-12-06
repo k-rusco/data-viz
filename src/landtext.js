@@ -74,6 +74,7 @@ export function createLandText(viewer) {
   const scene = viewer.scene;
   const cam = viewer.camera;
   const items = new Set();
+  const groups = new Map(); // name → {ref: anchor, w: shared ground width in metres}
   let heading = cam.heading;
 
   /** mean terrain height (exaggerated, as rendered) around a point; null if not loaded */
@@ -149,11 +150,22 @@ export function createLandText(viewer) {
   /** fit size, stretch and rotation of one block to the current camera */
   function layout(it, force = false) {
     if (it.removed || it.height == null) return;
-    const d = Cesium.Cartesian3.distance(cam.positionWC, it.anchor);
+    // blocks of one group share ONE width (measured from the group's first block), so
+    // same-text labels (e.g. every "No more ice from …") are always drawn at the same size
+    const grp = it.group ? groups.get(it.group) : null;
+    if (grp && !grp.ref) grp.ref = it.anchor;
+    const d = Cesium.Cartesian3.distance(cam.positionWC, grp ? grp.ref : it.anchor);
     const want = Math.min(it.maxM, Math.max(it.minM, it.screenPx / pxPerM(d)));
     const st = stretchFor(it);
-    const resize = !it.widthM || Math.abs(want / it.widthM - 1) > 0.35;
-    if (resize) it.widthM = want;
+    let resize;
+    if (grp) {
+      if (!grp.w || Math.abs(want / grp.w - 1) > 0.35) grp.w = want;
+      resize = it.widthM !== grp.w;
+      if (resize) it.widthM = grp.w;
+    } else {
+      resize = !it.widthM || Math.abs(want / it.widthM - 1) > 0.35;
+      if (resize) it.widthM = want;
+    }
     // optional sideways shift (to the viewer's right), e.g. to keep a ruler visible
     let moved = false;
     if (it.side) {
@@ -181,8 +193,9 @@ export function createLandText(viewer) {
    * @param o {lon, lat, lines, screenPx (target text width on screen), minM, maxM (ground
    *          width clamp, metres), priority (higher wins overlaps), show}
    */
-  function add({ lon, lat, lines, screenPx = 260, minM = 500, maxM = 6000, priority = 0, side = 0, show = true, alpha = 1 }) {
-    const it = { lon, lat, cLon: lon, cLat: lat, side, lines, screenPx, minM, maxM, priority, wanted: show, stretch: 1.8, widthM: 0, alpha, fadeTo: undefined, fadeRaf: 0 };
+  function add({ lon, lat, lines, screenPx = 260, minM = 500, maxM = 6000, priority = 0, side = 0, show = true, alpha = 1, group }) {
+    if (group && !groups.has(group)) groups.set(group, { ref: null, w: 0 });
+    const it = { group, lon, lat, cLon: lon, cLat: lat, side, lines, screenPx, minM, maxM, priority, wanted: show, stretch: 1.8, widthM: 0, alpha, fadeTo: undefined, fadeRaf: 0 };
     const place = (h) => {
       if (it.removed) return;
       it.height = h;
@@ -293,6 +306,7 @@ export function createLandText(viewer) {
     },
     clear() {
       for (const it of [...items]) it.remove();
+      groups.clear();
     },
   };
 }

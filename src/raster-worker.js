@@ -186,6 +186,73 @@ function inRing(x, y, r) {
   return inside;
 }
 
+// ---------- one glacier's surface at each inventory ----------
+const flatInRing = (x, y, r) => {
+  let inside = false;
+  for (let i = 0, j = r.length - 2; i < r.length; j = i, i += 2) {
+    const xi = r[i], yi = r[i + 1], xj = r[j], yj = r[j + 1];
+    if (yi > y !== yj > y && x < ((xj - xi) * (y - yi)) / (yj - yi) + xi) inside = !inside;
+  }
+  return inside;
+};
+const flatInPoly = (x, y, rings) => flatInRing(x, y, rings[0]) && !rings.slice(1).some((h) => flatInRing(x, y, h));
+const flatAreaM2 = (r, kx, ky) => {
+  let a = 0;
+  for (let i = 0; i < r.length - 2; i += 2) a += r[i] * kx * (r[i + 3] * ky) - r[i + 2] * kx * (r[i + 1] * ky);
+  return Math.abs(a) / 2;
+};
+
+/**
+ * Surface (km²) of one SGI2023 glacier in each earlier inventory → [a1850, a1931, …] (one
+ * per epoch before 2023). The inventories carry no glacier ids, so an earlier outline
+ * counts for this glacier when it contains a point of today's outline. Where it also holds
+ * other present-day glaciers (tributaries once joined to it) its area is shared out in
+ * proportion to the glaciers' 2023 areas.
+ */
+function epochAreas(feats, sgi) {
+  const parts = feats.filter((f) => f.props.sgi_id === sgi);
+  if (!parts.length) return [];
+  const own = Number(parts[0].props.area_km2) || 0;
+  // sample points of the main body only: a small detached part must not drag in a neighbour
+  const bboxArea = (f) => (f.bbox[2] - f.bbox[0]) * (f.bbox[3] - f.bbox[1]);
+  const main = parts.reduce((a, b) => (bboxArea(b) > bboxArea(a) ? b : a));
+  const samples = [];
+  const ring0 = main.rings[0];
+  const step = Math.max(1, Math.floor(ring0.length / 30));
+  for (let i = 0; i < ring0.length; i += step) samples.push(ring0[i]);
+  const [w, s, e, n] = parts[0].props._bbox;
+  const out = [];
+  for (let ei = 0; ei < sets.length - 1; ei++) {
+    let total = 0;
+    for (const p of query(sets[ei], w, s, e, n)) {
+      // the old outline must hold several points of today's outline (a shared ice divide
+      // can put a stray vertex inside a neighbour; an old glacier may be split in pieces)
+      let hit = 0;
+      for (const [x, y] of samples) {
+        if (x >= p.bbox[0] && x <= p.bbox[2] && y >= p.bbox[1] && y <= p.bbox[3] && flatInPoly(x, y, p.rings)) hit++;
+      }
+      if (hit < Math.max(2, samples.length * 0.12)) continue;
+      const kx = 111320 * Math.cos((((p.bbox[1] + p.bbox[3]) / 2) * Math.PI) / 180);
+      let a = flatAreaM2(p.rings[0], kx, 110540);
+      for (let h = 1; h < p.rings.length; h++) a -= flatAreaM2(p.rings[h], kx, 110540);
+      // other present-day glaciers inside the same old outline
+      const others = new Map();
+      for (const f of feats) {
+        const id = f.props.sgi_id;
+        if (id === sgi || others.has(id)) continue;
+        const b = f.bbox;
+        if (b[2] < p.bbox[0] || b[0] > p.bbox[2] || b[3] < p.bbox[1] || b[1] > p.bbox[3]) continue;
+        if (flatInPoly(f.rings[0][0][0], f.rings[0][0][1], p.rings)) others.set(id, Number(f.props.area_km2) || 0);
+      }
+      let rest = 0;
+      for (const v of others.values()) rest += v;
+      total += (a / 1e6) * (own + rest > 0 ? own / (own + rest) : 1);
+    }
+    out.push(total);
+  }
+  return out;
+}
+
 self.onmessage = async (ev) => {
   const m = ev.data;
   if (m.type === "pick") {
@@ -283,7 +350,12 @@ self.onmessage = async (ev) => {
     const rings = parts.flatMap((f) => f.rings.map((r) => r.flat()));
     // per part: [outer, ...holes], for filled polygons
     const polys = parts.map((f) => f.rings.map((r) => r.flat()));
-    self.postMessage({ type: "outline", id: m.id, props: parts[0]?.props ?? null, rings, polys });
+    let areas = [];
+    if (parts.length) {
+      await ready;
+      areas = epochAreas(feats, m.sgi);
+    }
+    self.postMessage({ type: "outline", id: m.id, props: parts[0]?.props ?? null, rings, polys, areas });
     return;
   }
   if (m.type === "init") {

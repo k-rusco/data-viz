@@ -52,7 +52,7 @@ class TileIndexService {
           return;
         }
         if (m.type === "outline") {
-          this.pending.get(m.id)?.resolve({ props: m.props, rings: m.rings, polys: m.polys });
+          this.pending.get(m.id)?.resolve({ props: m.props, rings: m.rings, polys: m.polys, areas: m.areas });
           this.pending.delete(m.id);
           return;
         }
