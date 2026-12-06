@@ -437,7 +437,7 @@ strong, b {
   font-size: 10px;
   font-weight: 700;
 }
-.sw-ice { background: radial-gradient(circle at 35% 35%, #e6f9ff, #8fe3ff 60%, #3fb6e6); box-shadow: 0 0 8px rgba(143, 227, 255, 0.6); }
+.sw-ice { background: radial-gradient(circle at 35% 35%, #ffffff, #e3e5e8 60%, #b9bdc2); box-shadow: 0 0 8px rgba(235, 238, 242, 0.45); }
 .sw-ghost {
   background: repeating-linear-gradient(135deg, rgba(214, 240, 255, 0.85) 0 2px, rgba(168, 214, 240, 0.2) 2px 5px);
   border: 1px solid rgba(225, 244, 255, 0.85);

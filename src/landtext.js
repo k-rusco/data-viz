@@ -11,7 +11,7 @@
 //  • size: each block targets an on-screen width (e.g. 300 px for a headline number),
 //    clamped to sensible ground sizes, and only re-fits when off by more than ~35 %
 // Overlaps are resolved by priority (bigger stories win), several times a second.
-// Text is black ink on a soft light halo (dataviz: text never wears series colour).
+// Text is plain white, with no halo or shadow (dataviz: text never wears series colour).
 
 const FONT_BODY = '"GhostsGrotesk", system-ui, sans-serif';
 const FONT_DISPLAY = '"GhostsExtended", "GhostsGrotesk", system-ui, sans-serif';
@@ -63,17 +63,8 @@ function paint(lines, headingRad, stretch, fitCap) {
     g.letterSpacing = `${(l.spacing ?? 0) * size}px`;
     y += metrics[i].h;
     const yy = y - size * 0.2;
-    // black ink on a soft light halo: crisp on the bright ice, still legible on dark rock
-    // the halo is a soft glow (blurred copies), never a hard outline
-    g.save();
-    g.fillStyle = "rgba(232,248,255,0.9)";
-    g.shadowColor = "rgba(232,248,255,0.95)";
-    g.shadowBlur = size * 0.3 * fit;
-    g.fillText(l.text, 0, yy);
-    g.shadowBlur = size * 0.12 * fit;
-    g.fillText(l.text, 0, yy);
-    g.restore();
-    g.fillStyle = `rgba(10,13,17,${0.94 * (l.alpha ?? 1)})`;
+    // plain white lettering: no halo, glow or shadow underneath
+    g.fillStyle = `rgba(255,255,255,${0.96 * (l.alpha ?? 1)})`;
     g.fillText(l.text, 0, yy);
   });
   return c;
@@ -124,7 +115,10 @@ export function createLandText(viewer) {
     const dLat = side / 2 / 110540;
     const dLon = side / 2 / (111320 * Math.cos(Cesium.Math.toRadians(it.cLat)));
     const rect = Cesium.Rectangle.fromDegrees(it.cLon - dLon, it.cLat - dLat, it.cLon + dLon, it.cLat + dLat);
-    it.material = Cesium.Material.fromType("Image", { image: paint(it.lines, heading, it.stretch, it.fit) });
+    it.material = Cesium.Material.fromType("Image", {
+      image: paint(it.lines, heading, it.stretch, it.fit),
+      color: Cesium.Color.WHITE.withAlpha(it.alpha), // fades without repainting the canvas
+    });
     it.prim = scene.primitives.add(
       new Cesium.Primitive({
         geometryInstances: new Cesium.GeometryInstance({
@@ -187,8 +181,8 @@ export function createLandText(viewer) {
    * @param o {lon, lat, lines, screenPx (target text width on screen), minM, maxM (ground
    *          width clamp, metres), priority (higher wins overlaps), show}
    */
-  function add({ lon, lat, lines, screenPx = 260, minM = 500, maxM = 6000, priority = 0, side = 0, show = true }) {
-    const it = { lon, lat, cLon: lon, cLat: lat, side, lines, screenPx, minM, maxM, priority, wanted: show, stretch: 1.8, widthM: 0 };
+  function add({ lon, lat, lines, screenPx = 260, minM = 500, maxM = 6000, priority = 0, side = 0, show = true, alpha = 1 }) {
+    const it = { lon, lat, cLon: lon, cLat: lat, side, lines, screenPx, minM, maxM, priority, wanted: show, stretch: 1.8, widthM: 0, alpha, fadeTo: undefined, fadeRaf: 0 };
     const place = (h) => {
       if (it.removed) return;
       it.height = h;
@@ -214,8 +208,37 @@ export function createLandText(viewer) {
       it.wanted = s;
       declutter();
     };
+    /** fade the block in/out (opacity only, no repaint); starts from the current opacity */
+    it.fade = (visible, ms = 900) => {
+      const to = visible ? 1 : 0;
+      if (it.fadeTo === to || (it.fadeTo === undefined && !it.wanted && !visible)) {
+        it.fadeTo = to;
+        return;
+      }
+      it.fadeTo = to;
+      const from = it.alpha;
+      const t0 = performance.now();
+      cancelAnimationFrame(it.fadeRaf);
+      if (visible) {
+        it.wanted = true;
+        declutter();
+      }
+      const step = (now) => {
+        if (it.removed) return;
+        const k = Math.min(1, (now - t0) / ms);
+        it.alpha = from + (to - from) * (1 - (1 - k) ** 2);
+        if (it.material) it.material.uniforms.color = Cesium.Color.WHITE.withAlpha(it.alpha);
+        if (k < 1) it.fadeRaf = requestAnimationFrame(step);
+        else if (!visible) {
+          it.wanted = false;
+          declutter();
+        }
+      };
+      it.fadeRaf = requestAnimationFrame(step);
+    };
     it.remove = () => {
       it.removed = true;
+      cancelAnimationFrame(it.fadeRaf);
       if (it.prim) scene.primitives.remove(it.prim);
       items.delete(it);
     };

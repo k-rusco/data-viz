@@ -31,7 +31,7 @@ async function createViewer() {
 
   const viewer = new Cesium.Viewer("cesiumContainer", {
     terrainProvider,
-    baseLayer: new Cesium.ImageryLayer(solidImagery("#1d2024")),
+    baseLayer: new Cesium.ImageryLayer(solidImagery("#0f0f0f")),
     animation: false,
     timeline: false,
     fullscreenButton: false,
@@ -64,7 +64,7 @@ async function createViewer() {
 
   const scene = viewer.scene;
   scene.globe.depthTestAgainstTerrain = true;
-  scene.globe.baseColor = Cesium.Color.fromCssColorString("#16181b");
+  scene.globe.baseColor = Cesium.Color.fromCssColorString("#0f0f0f");
   scene.globe.maximumScreenSpaceError = 2;
   scene.globe.showGroundAtmosphere = false;
   scene.fog.enabled = true;
@@ -72,7 +72,7 @@ async function createViewer() {
   scene.skyAtmosphere.hueShift = -0.02;
   scene.skyAtmosphere.saturationShift = -0.55;
   scene.skyAtmosphere.brightnessShift = -0.55;
-  scene.backgroundColor = Cesium.Color.fromCssColorString("#0d0f12");
+  scene.backgroundColor = Cesium.Color.fromCssColorString("#0f0f0f");
   scene.screenSpaceCameraController.minimumZoomDistance = 300;
   scene.screenSpaceCameraController.maximumZoomDistance = 520000;
   scene.verticalExaggeration = 1.5;
@@ -119,9 +119,7 @@ function styleLabel(entity, { size = 12, fill = "#e8e6e1", weight = 600, far = 6
     text: String(name).split(" / ")[0],
     font,
     fillColor: Cesium.Color.fromCssColorString(fill),
-    outlineColor: Cesium.Color.fromCssColorString("#0b0c0e"),
-    outlineWidth: 3,
-    style: Cesium.LabelStyle.FILL_AND_OUTLINE,
+    style: Cesium.LabelStyle.FILL,
     verticalOrigin: Cesium.VerticalOrigin.BOTTOM,
     heightReference: Cesium.HeightReference.CLAMP_TO_GROUND,
     disableDepthTestDistance: Number.POSITIVE_INFINITY,

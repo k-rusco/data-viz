@@ -157,7 +157,8 @@ export function createFocus(viewer, { thinGeo, outline, eraSpots, retreat, epoch
       r.text.setShow(y >= r.start + 0.5);
       r.text.setLines(retreatLines(km, r));
     }
-    for (const e of sc.eras) e.text.setShow(e.revealed && y >= e.to - 0.5);
+    // "No more ice" fades in once the timeline has passed the end of that era
+    for (const e of sc.eras) e.text.fade(e.revealed && y >= e.to);
   }
 
   const thickLines = (m, t, y) => [
@@ -257,7 +258,7 @@ export function createFocus(viewer, { thinGeo, outline, eraSpots, retreat, epoch
       scene.retreat = r;
     }
 
-    // 4) eras: "MELTED 1850–1931" in each era's broadest patch, oldest first
+    // 4) eras: "No more ice" in each era's broadest patch, fading in once it has melted
     for (const sp of spots) {
       if (sp.k > 4) continue;
       const to = epochYears[sp.k + 1];
@@ -271,11 +272,9 @@ export function createFocus(viewer, { thinGeo, outline, eraSpots, retreat, epoch
           minM: 500,
           maxM: Math.max(1200, sp.depthM * 6),
           priority: 1 + sp.k * 0.01,
-          lines: [
-            { text: "MELTED", size: 0.42, weight: 700, spacing: 0.14, alpha: 0.92 },
-            { text: `${epochYears[sp.k]}–${to}`, size: 1, weight: 750 },
-          ],
+          lines: [{ text: "No more ice", size: 1, weight: 700, face: "bold" }],
           show: false,
+          alpha: 0,
         }),
       };
       scene.eras.push(era);

@@ -22,8 +22,8 @@ const MAX_IN_FLIGHT = 24;
 // against the dark relief (#2a2c30): monotone lightness, adjacent ΔL ≥ 0.06, single hue,
 // oldest step ≥ 2:1 contrast (2.3:1) so even 1850–1931 losses stay visible.
 export const ERA_COLORS = ["#a04a32", "#bb5a30", "#d47136", "#ec9048", "#ffb874"];
-export const ICE_COLOR = "#8fe3ff"; // glacial cyan (today's ice)
-export const ICE_GLOW = "#c9f3ff"; // highlights on the ice
+export const ICE_COLOR = "#e3e5e8"; // light gray-white (today's ice)
+export const ICE_GLOW = "#f3f4f6"; // highlights on the ice
 
 const hexRgb = (h) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16));
 
@@ -208,13 +208,13 @@ function paintGhost(idx, k, level) {
   return img;
 }
 
-// today's ice: translucent glacial cyan. No baked texture: the hillshade underneath
+// today's ice: translucent light gray-white. No baked texture: the hillshade underneath
 // shows through, so the ice takes its shading from the real terrain (icefalls, flow
 // lines, ridges) and glows against the dark relief. A brighter band hugs the outline.
-const ICE_BODY = [80, 208, 255]; // glacial cyan
-const ICE_BODY_A = 160; // the relief's fine shading shows through; lighting adds the rest
-const ICE_EDGE = [205, 244, 255];
-const ICE_EDGE_A = 235;
+const ICE_BODY = [226, 229, 232]; // light gray-white
+const ICE_BODY_A = 185; // the relief's fine shading shows through; lighting adds the rest
+const ICE_EDGE = [250, 251, 252];
+const ICE_EDGE_A = 240;
 function paintIce(idx, level) {
   const inside = (v) => v === 6;
   const rim = level >= 9;
