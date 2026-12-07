@@ -4,8 +4,8 @@
   "private": true,
   "description": "Ghosts of Ice \u2014 Swiss glacier retreat 1850\u20132023 on 3D terrain (GLAMOS + swisstopo)",
   "scripts": {
-    "start": "python3 -m http.server 5173",
-    "serve": "python3 -m http.server 5173",
-    "build:data": ".venv/bin/python -I scripts/build_data.py && python3 -I scripts/pack_epochs.py"
+    "start": "python3 scripts/serve.py 5173",
+    "serve": "python3 scripts/serve.py 5173",
+    "build:data": ".venv/bin/python -I scripts/build_data.py && python3 -I scripts/pack_epochs.py && python3 -I scripts/build_thickness.py"
   }
 }

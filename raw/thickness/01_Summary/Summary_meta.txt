@@ -1,0 +1,26 @@
+Summary_meta.txt contains meta data for Summary.shp
+
+Description:
+------------
+Polygons coinciding with the Swiss glacier inventory SGI2016 (10.18750/inventory.sgi2016.r2020).
+Mean/max thickness and Volume estimates are computed from the ice thickness raster data of SwissGlacierThickness-R2020 and the reference year for these quantities were obtained from the Meta Data of SwissALTI3D (Swisstopo, R2019).
+
+Fields:
+-------
+'pk_sgi': Glacier ID, Swiss Glacier Inventory SGI2016
+'A_sgi2016': Glacer area (km2)
+'h_mean': Mean ice thickness (m) of the interpolated ice thickness distribution
+'max_thick': Maximum ice thickness (m) of the interpolated ice thickness distribution
+'V_year': Ice volume (km3) for the reference year according to the interpolated ice thickness distribution
+'V_2016': Ice volume (km3) homogenised for the year 2016
+'year_mode': Reference year for the volume/ice thickness (SwissALTI3D metadata, R2019)
+
+
+Copyright:
+----------
+Geometries and glacier area: 
+CC BY 4.0, cite the source: DOI 10.18750/inventory.sgi2016.r2020
+
+Thickness and Volume estimates: 
+CC BY 4.0 cite the source: DOI 10.3929/ethz-b-000434697
+

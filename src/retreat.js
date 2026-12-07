@@ -8,7 +8,7 @@
 // glacier gets its today's-front label (its retreat figure is lettered on the valley
 // floor by src/focus.js); other glaciers in view show a compact figure. Nothing draws
 // at country scale.
-import { ERA_COLORS, ICE_COLOR } from "./raster.js";
+import { ERA_COLORS, ICE_COLOR } from "./raster.js?v=20261207d";
 
 const SHOW = new Cesium.DistanceDisplayCondition(0, 95000);
 const NEAR = new Cesium.DistanceDisplayCondition(0, 60000);
@@ -87,11 +87,9 @@ export function addRetreat(viewer, termini, stats, epochYears) {
         position: positions[0],
         label: {
           text: `−${(Math.abs(lc.total_m) / 1000).toFixed(1)} km`,
-          font: `600 13px "Avenir Next", "Segoe UI", sans-serif`,
+          font: `700 13px "GhostsGrotesk", system-ui, sans-serif`,
           fillColor: C("#f2f0eb"),
-          outlineColor: C("#0b0c0e"),
-          outlineWidth: 3,
-          style: Cesium.LabelStyle.FILL_AND_OUTLINE,
+          style: Cesium.LabelStyle.FILL,
           horizontalOrigin: Cesium.HorizontalOrigin.LEFT,
           verticalOrigin: Cesium.VerticalOrigin.CENTER,
           pixelOffset: new Cesium.Cartesian2(9, 0),
@@ -109,11 +107,9 @@ export function addRetreat(viewer, termini, stats, epochYears) {
       show: false,
       label: {
         text: `front ${g.pts[last].year}`,
-        font: `600 12px "Avenir Next", "Segoe UI", sans-serif`,
+        font: `400 12px "GhostsGrotesk", system-ui, sans-serif`,
         fillColor: C("#f2f0eb"),
-        outlineColor: C("#0b0c0e"),
-        outlineWidth: 3,
-        style: Cesium.LabelStyle.FILL_AND_OUTLINE,
+        style: Cesium.LabelStyle.FILL,
         horizontalOrigin: Cesium.HorizontalOrigin.LEFT,
         verticalOrigin: Cesium.VerticalOrigin.CENTER,
         pixelOffset: new Cesium.Cartesian2(10, 0),
