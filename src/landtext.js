@@ -1,258 +1,202 @@
 /* global Cesium */
-// Land lettering: big type laid over the terrain, like an AR overlay on the landscape.
+// Data signs: upright labels anchored in the landscape.
 //
-// Each text block is painted into a square canvas and shown on a FLAT horizontal sheet
-// floating at the mean height of the land beneath it. It is drawn without depth testing,
-// so ridges never cut it, and being flat it never bends over a V-shaped valley.
-// Readability from an oblique camera, re-fitted whenever the camera settles:
-//  • rotation: the block turns to face the camera heading (upright to the viewer)
-//  • anamorphic stretch: letters are pre-stretched along the view direction by
-//    1/sin(angle at which the camera sees THIS block), like painted road text
-//  • size: each block targets an on-screen width (e.g. 300 px for a headline number),
-//    clamped to sensible ground sizes, and only re-fits when off by more than ~35 %
-// Overlaps are resolved by priority (bigger stories win), several times a second.
-// Text is black ink on a soft light halo (dataviz: text never wears series colour).
+// Each sign is an HTML element laid over the 3D view and moved every frame to the screen
+// position of its anchor, so it always faces the camera and stays upright: readable from
+// any angle, including while orbiting. A coloured dot marks the exact point the number
+// describes (e.g. the top of the thickness wall), a short leader runs to the side and the
+// text sits beside it, outside the glacier.
+//  • HTML, not billboards: the numbers change with every step of the timeline, and a
+//    billboard needs a new texture-atlas image for each change, which renders as a black
+//    box until the atlas has copied it in. Text in the page updates instantly.
+//  • Signs can have several candidate anchors (e.g. points along the wall's rim); several
+//    times a second the one furthest right on screen is used, so the sign stays BESIDE
+//    the glacier on whichever side faces the viewer as the camera moves round.
+//  • Constant on-screen size (gently smaller far away), so text never becomes tiny.
+//  • Overlaps are resolved by priority: a sign that would cover a more important one hides.
+// Dataviz: text is in neutral ink (white on a soft dark glow); the coloured dot + leader
+// carry identity (cyan = ice thickness, ember = retreat, era colour = uncovered land).
 
-const FONT = '"Avenir Next", "Segoe UI", "Helvetica Neue", system-ui, sans-serif';
-const S = 1024; // canvas side, px
-const BASE = 100; // px font size for size = 1 before fitting
+const LEADER = 30; // px from dot to text
+const PX = (size) => Math.round(size >= 0.9 ? 46 * size : size >= 0.5 ? 34 * size + 6 : 30 * size + 7);
 
-function measureBlock(lines, stretch) {
-  const m = document.createElement("canvas").getContext("2d");
-  const metrics = lines.map((l) => {
-    m.font = `${l.weight ?? 700} ${BASE * l.size}px ${FONT}`;
-    m.letterSpacing = `${(l.spacing ?? 0) * BASE * l.size}px`;
-    return { w: m.measureText(l.text).width, h: BASE * l.size * 1.12 };
-  });
-  const tw = Math.max(...metrics.map((q) => q.w));
-  const th = metrics.reduce((a, q) => a + q.h, 0);
-  return { metrics, tw, th, fit: (0.94 * S) / Math.hypot(tw, th * stretch) };
-}
+const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
 
-function paint(lines, headingRad, stretch, fitCap) {
-  const { metrics, th, fit: need } = measureBlock(lines, stretch);
-  const fit = Math.min(need, fitCap ?? need);
-  const c = document.createElement("canvas");
-  c.width = c.height = S;
-  const g = c.getContext("2d");
-  g.translate(S / 2, S / 2);
-  g.rotate(headingRad); // canvas is north-up; text "up" points away from the viewer
-  g.scale(fit, fit * stretch);
-  g.textAlign = "center";
-  g.textBaseline = "alphabetic";
-  g.lineJoin = "round";
-  let y = -th / 2;
-  lines.forEach((l, i) => {
-    const size = BASE * l.size;
-    g.font = `${l.weight ?? 700} ${size}px ${FONT}`;
-    g.letterSpacing = `${(l.spacing ?? 0) * size}px`;
-    y += metrics[i].h;
-    const yy = y - size * 0.2;
-    // black ink on a soft light halo: crisp on the bright ice, still legible on dark rock
-    // the halo is a soft glow (blurred copies), never a hard outline
-    g.save();
-    g.fillStyle = "rgba(232,248,255,0.9)";
-    g.shadowColor = "rgba(232,248,255,0.95)";
-    g.shadowBlur = size * 0.3 * fit;
-    g.fillText(l.text, 0, yy);
-    g.shadowBlur = size * 0.12 * fit;
-    g.fillText(l.text, 0, yy);
-    g.restore();
-    g.fillStyle = `rgba(10,13,17,${0.94 * (l.alpha ?? 1)})`;
-    g.fillText(l.text, 0, yy);
-  });
-  return c;
+function signHtml(lines) {
+  return lines
+    .map((l) => {
+      const px = PX(l.size);
+      const style = [
+        `font-size:${px}px`,
+        `font-weight:${l.weight ?? 700}`,
+        `letter-spacing:${((l.spacing ?? 0) * px).toFixed(2)}px`,
+        `line-height:${Math.round(px * 1.18)}px`,
+        `opacity:${l.alpha ?? 1}`,
+        `text-shadow:0 0 ${(px * 0.45).toFixed(1)}px rgba(0,0,0,0.9),0 0 4px rgba(0,0,0,0.9)`,
+      ].join(";");
+      return `<div style="${style}">${esc(l.text)}</div>`;
+    })
+    .join("");
 }
 
 export function createLandText(viewer) {
   const scene = viewer.scene;
-  const cam = viewer.camera;
   const items = new Set();
-  let heading = cam.heading;
+  const toWindow =
+    Cesium.SceneTransforms.worldToWindowCoordinates?.bind(Cesium.SceneTransforms) ??
+    Cesium.SceneTransforms.wgs84ToWindowCoordinates.bind(Cesium.SceneTransforms);
+  const scale = (d) => 1 - 0.2 * Math.min(1, Math.max(0, (d - 5000) / 115000));
 
-  /** mean terrain height (exaggerated, as rendered) around a point; null if not loaded */
-  function meanHeight(lon, lat, halfM) {
-    const dLat = halfM / 110540;
-    const dLon = halfM / (111320 * Math.cos(Cesium.Math.toRadians(lat)));
-    let sum = 0;
-    let n = 0;
-    const c = new Cesium.Cartographic();
-    for (let i = -2; i <= 2; i++)
-      for (let j = -2; j <= 2; j++) {
-        c.longitude = Cesium.Math.toRadians(lon + (dLon * i) / 2);
-        c.latitude = Cesium.Math.toRadians(lat + (dLat * j) / 2);
-        const h = scene.globe.getHeight(c);
-        if (h !== undefined) {
-          sum += h;
-          n++;
-        }
-      }
-    return n >= 5 ? sum / n : null;
-  }
-
-  const pxPerM = (d) => scene.canvas.clientHeight / (2 * Math.tan((cam.frustum.fovy ?? 1) / 2) * d);
-
-  /** stretch for the angle the camera sees this block at */
-  function stretchFor(it) {
-    const d = Cesium.Cartesian3.distance(cam.positionWC, it.center);
-    const camH = cam.positionCartographic.height;
-    const sinA = Math.max(0.3, Math.min(1, (camH - it.height) / d));
-    return Math.min(2.6, 1 / sinA);
-  }
-
-  function rebuild(it) {
-    if (it.prim) scene.primitives.remove(it.prim);
-    const { tw, th, fit } = measureBlock(it.lines, it.stretch);
-    it.fit = fit * 0.92; // headroom for wider text later (e.g. "−3.01" → "−13.0")
-    it.aspect = th / tw; // on screen the stretch cancels the foreshortening: ≈ true aspect
-    const side = it.widthM / ((tw * it.fit) / S); // square size so the TEXT is widthM wide
-    const dLat = side / 2 / 110540;
-    const dLon = side / 2 / (111320 * Math.cos(Cesium.Math.toRadians(it.cLat)));
-    const rect = Cesium.Rectangle.fromDegrees(it.cLon - dLon, it.cLat - dLat, it.cLon + dLon, it.cLat + dLat);
-    it.material = Cesium.Material.fromType("Image", { image: paint(it.lines, heading, it.stretch, it.fit) });
-    it.prim = scene.primitives.add(
-      new Cesium.Primitive({
-        geometryInstances: new Cesium.GeometryInstance({
-          geometry: new Cesium.RectangleGeometry({
-            rectangle: rect,
-            height: it.height,
-            vertexFormat: Cesium.MaterialAppearance.MaterialSupport.TEXTURED.vertexFormat,
-          }),
-        }),
-        appearance: new Cesium.MaterialAppearance({
-          material: it.material,
-          materialSupport: Cesium.MaterialAppearance.MaterialSupport.TEXTURED,
-          translucent: true,
-          flat: true,
-          renderState: {
-            depthTest: { enabled: false },
-            depthMask: false,
-            cull: { enabled: false },
-            blending: Cesium.BlendingState.ALPHA_BLEND,
-          },
-        }),
-        asynchronous: false,
-        show: false,
-      })
-    );
-  }
-
-  /** fit size, stretch and rotation of one block to the current camera */
-  function layout(it, force = false) {
-    if (it.removed || it.height == null) return;
-    const d = Cesium.Cartesian3.distance(cam.positionWC, it.anchor);
-    const want = Math.min(it.maxM, Math.max(it.minM, it.screenPx / pxPerM(d)));
-    const st = stretchFor(it);
-    const resize = !it.widthM || Math.abs(want / it.widthM - 1) > 0.35;
-    if (resize) it.widthM = want;
-    // optional sideways shift (to the viewer's right), e.g. to keep a ruler visible
-    let moved = false;
-    if (it.side) {
-      const off = it.widthM * 0.5 + it.side;
-      const kx = 111320 * Math.cos(Cesium.Math.toRadians(it.lat));
-      const cLon = it.lon + (Math.cos(heading) * off) / kx; // camera right on the ground
-      const cLat = it.lat + (-Math.sin(heading) * off) / 110540;
-      moved = Math.hypot((cLon - it.cLon) * kx, (cLat - it.cLat) * 110540) > it.widthM * 0.15;
-      if (moved || force) {
-        it.cLon = cLon;
-        it.cLat = cLat;
-      }
-    }
-    it.center = Cesium.Cartesian3.fromDegrees(it.cLon, it.cLat, it.height);
-    if (force || resize || moved || Math.abs(st - it.stretch) > 0.2) {
-      it.stretch = st;
-      rebuild(it);
-    } else if (it.heading !== heading) {
-      it.material.uniforms.image = paint(it.lines, heading, it.stretch, it.fit);
-    }
-    it.heading = heading;
-  }
+  // one layer over the canvas; it never takes the mouse
+  const layer = document.createElement("div");
+  layer.className = "signs";
+  const host = viewer.container ?? scene.canvas.parentElement;
+  host.appendChild(layer);
 
   /**
-   * @param o {lon, lat, lines, screenPx (target text width on screen), minM, maxM (ground
-   *          width clamp, metres), priority (higher wins overlaps), show}
+   * @param o {lon, lat, lines, color (dot + leader), priority (higher wins overlaps),
+   *          anchors: () => Cartesian3[] | null (candidate anchor points), side, show}
    */
-  function add({ lon, lat, lines, screenPx = 260, minM = 500, maxM = 6000, priority = 0, side = 0, show = true }) {
-    const it = { lon, lat, cLon: lon, cLat: lat, side, lines, screenPx, minM, maxM, priority, wanted: show, stretch: 1.8, widthM: 0 };
-    const place = (h) => {
-      if (it.removed) return;
-      it.height = h;
-      it.anchor = Cesium.Cartesian3.fromDegrees(lon, lat, h);
-      it.center = it.anchor;
-      layout(it, true);
-      declutter();
+  function add({ lon, lat, lines, color = "#e6f6ff", priority = 0, anchors = null, side = "right", show = true }) {
+    const L = side === "left";
+    const it = { lon, lat, lines, color, priority, anchors, side: L ? "left" : "right", wanted: show, shown: false };
+    it.ground = Cesium.Cartesian3.fromDegrees(lon, lat);
+    it.pos = null; // world position the sign is pinned to
+    it.el = document.createElement("div");
+    it.el.className = `sign sign-${it.side}`;
+    it.el.style.setProperty("--c", color);
+    it.el.style.setProperty("--leader", `${LEADER}px`);
+    it.el.innerHTML = `<i class="sign-dot"></i><i class="sign-leader"></i><div class="sign-text">${signHtml(lines)}</div>`;
+    it.textEl = it.el.querySelector(".sign-text");
+    it.el.hidden = true;
+    layer.appendChild(it.el);
+    it.measure = () => {
+      it.w = it.el.offsetWidth;
+      it.h = it.el.offsetHeight;
     };
-    const h = meanHeight(lon, lat, 600);
-    if (h !== null) place(h);
-    else
-      Cesium.sampleTerrain(viewer.terrainProvider, 11, [Cesium.Cartographic.fromDegrees(lon, lat)])
-        .then(([q]) => place((Number.isFinite(q.height) ? q.height : 2500) * scene.verticalExaggeration))
-        .catch(() => place(2500 * scene.verticalExaggeration));
-
     it.setLines = (l) => {
       if (JSON.stringify(l) === JSON.stringify(it.lines)) return;
       it.lines = l;
-      if (it.material) it.material.uniforms.image = paint(l, heading, it.stretch, it.fit);
+      it.textEl.innerHTML = signHtml(l);
+      it.w = 0; // re-measured on the next placement
     };
     it.setShow = (s) => {
       if (it.wanted === s) return;
       it.wanted = s;
-      declutter();
+      update();
     };
     it.remove = () => {
-      it.removed = true;
-      if (it.prim) scene.primitives.remove(it.prim);
+      it.el.remove();
       items.delete(it);
     };
     items.add(it);
+    update();
     return it;
   }
 
-  // ---- declutter: a block that would overlap a higher-priority block stays hidden ----
-  const toWindow =
-    Cesium.SceneTransforms.worldToWindowCoordinates?.bind(Cesium.SceneTransforms) ??
-    Cesium.SceneTransforms.wgs84ToWindowCoordinates.bind(Cesium.SceneTransforms);
-  function declutter() {
+  const size = (it) => {
+    if (!it.w) {
+      const was = it.el.hidden;
+      it.el.hidden = false;
+      it.measure();
+      it.el.hidden = was;
+    }
+    return [it.w || 200, it.h || 60];
+  };
+
+  /** world position of a sign without explicit anchors: the ground under it, once loaded */
+  function groundPos(it) {
+    if (it.groundH !== undefined) return it.groundPos;
+    const c = Cesium.Cartographic.fromCartesian(it.ground);
+    const h = scene.globe.getHeight(c);
+    if (h === undefined) return null;
+    c.height = h;
+    it.groundH = h;
+    it.groundPos = Cesium.Cartographic.toCartesian(c);
+    return it.groundPos;
+  }
+
+  // ---- placement + declutter (several times a second) ----
+  function update() {
+    const W = scene.canvas.clientWidth;
+    const H = scene.canvas.clientHeight;
+    const cam = viewer.camera;
     const placed = [];
-    const sorted = [...items].filter((i) => i.prim).sort((a, b) => b.priority - a.priority);
+    const sorted = [...items].sort((a, b) => b.priority - a.priority);
     for (const it of sorted) {
       let show = it.wanted;
       if (show) {
-        const win = toWindow(scene, it.center);
+        const [w] = size(it);
+        // choose the anchor: the candidate furthest right on screen that leaves the
+        // sign fully in view, so the text sits beside the glacier, not over it
+        let pos = null;
+        let win = null;
+        const cands = it.anchors?.();
+        if (cands?.length) {
+          // right-side signs take the right-most anchor, left-side signs the left-most
+          const L = it.side === "left";
+          let best = -Infinity;
+          for (const p of cands) {
+            const q = toWindow(scene, p);
+            if (!q || q.y < 90 || q.y > H - 200) continue;
+            const fits = L ? q.x - w * 0.9 > 70 : q.x + w * 0.9 < W - 70;
+            const score = (fits ? 0 : -10000) + (L ? -q.x : q.x);
+            if (score > best) {
+              best = score;
+              pos = p;
+              win = q;
+            }
+          }
+        } else {
+          pos = groundPos(it);
+          win = pos && toWindow(scene, pos);
+        }
+        it.pos = pos;
         if (!win) show = false;
         else {
-          const d = Cesium.Cartesian3.distance(cam.positionWC, it.center);
-          const hw = (it.widthM * pxPerM(d)) / 2 + 8; // screen half-size of the block + gap
-          const hh = hw * (it.aspect ?? 0.5);
-          const r = [win.x - hw, win.y - hh, win.x + hw, win.y + hh];
+          const [sw, sh] = size(it);
+          const s = scale(Cesium.Cartesian3.distance(cam.positionWC, pos));
+          const x0 = it.side === "left" ? win.x - sw * s : win.x - 8;
+          const r = [x0, win.y - (sh * s) / 2, x0 + sw * s + 8, win.y + (sh * s) / 2];
           if (placed.some((q) => q[0] < r[2] && r[0] < q[2] && q[1] < r[3] && r[1] < q[3])) show = false;
           else placed.push(r);
         }
       }
-      if (it.prim.show !== show) it.prim.show = show;
+      if (it.shown !== show) {
+        it.shown = show;
+        it.el.hidden = !show;
+      }
+    }
+    follow();
+  }
+
+  /** glue every visible sign to its anchor (every frame, so it never lags the camera) */
+  function follow() {
+    const cam = viewer.camera;
+    for (const it of items) {
+      if (!it.shown || !it.pos) continue;
+      const win = toWindow(scene, it.pos);
+      if (!win) continue;
+      const s = scale(Cesium.Cartesian3.distance(cam.positionWC, it.pos));
+      // the dot's centre sits on the anchor; left signs grow leftwards from it
+      const pin = it.side === "left" ? "calc(-100% + 6px), -50%" : "-6px, -50%";
+      it.el.style.transform = `translate(${win.x.toFixed(1)}px, ${win.y.toFixed(1)}px) scale(${s.toFixed(3)}) translate(${pin})`;
     }
   }
+
   let last = 0;
   scene.postRender.addEventListener(() => {
+    if (!items.size) return;
     const now = performance.now();
-    if (now - last < 200 || !items.size) return;
-    last = now;
-    declutter();
-  });
-
-  // re-fit every block once the camera settles (after a flight, an orbit, a drag)
-  cam.moveEnd.addEventListener(() => {
-    const dh = Math.abs(Cesium.Math.negativePiToPi(cam.heading - heading));
-    if (dh > Cesium.Math.toRadians(6)) heading = cam.heading; // e.g. after the 20° reveal sweep
-    for (const it of items) layout(it);
-    declutter();
+    if (now - last >= 150) {
+      last = now;
+      update();
+    } else follow();
   });
 
   return {
     add,
-    view() {
-      heading = cam.heading;
-    },
+    view() {},
     clear() {
       for (const it of [...items]) it.remove();
     },

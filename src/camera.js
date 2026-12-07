@@ -16,7 +16,7 @@
 // All motion is rigid camera rotation/scaling about a world point, applied in preRender,
 // so it composes with Cesium's own controls instead of fighting them.
 
-import { VIEWS } from "./views.js";
+import { VIEWS } from "./views.js?v=20261207d";
 
 const { Cartesian2, Cartesian3, Matrix3, Matrix4, Quaternion, Cartographic, HeadingPitchRange, Ellipsoid } = Cesium;
 const toRad = Cesium.Math.toRadians;
@@ -39,6 +39,8 @@ const ORBIT_PERIOD = 75; // seconds per revolution
 
 const s1 = new Cartesian3();
 const s2 = new Cartesian3();
+const s3 = new Cartesian3();
+const s4 = new Cartesian3();
 const sQ = new Quaternion();
 const sM = new Matrix3();
 
@@ -280,7 +282,13 @@ export class CameraDirector {
         this.anchor = this.#pickGround(px);
         this.anchorPx = px;
       }
-      this.magnet = amount > 0 ? this.#findMagnet(px) : null;
+      // the magnet search is cheap now but still needn't run on every wheel tick
+      if (amount <= 0) this.magnet = null;
+      else if (!this.magnetAt || now - this.magnetAt > 120 || Cartesian2.distance(px, this.magnetPx) > 20) {
+        this.magnet = this.#findMagnet(px);
+        this.magnetAt = now;
+        this.magnetPx = px;
+      }
     }
     this.lastWheel = now;
     this.pending = clamp(this.pending + amount, -3, 3);
@@ -297,10 +305,21 @@ export class CameraDirector {
     const k = (2 * Math.tan(fovy / 2)) / H;
     let best = null;
     let bestScore = 0;
+    // Terrain heights are looked up ONCE per glacier and cached (globe.getHeight is a
+    // ray-terrain intersection; doing it for 145 glaciers on every wheel tick made zooming
+    // stutter). Unknown heights use a typical value, and a few are filled in per call.
+    let lookups = 6;
     for (const g of this.glaciers) {
-      const h = globe.getHeight(g.carto);
-      g.carto.height = h ?? 2600 * exag;
-      Cartographic.toCartesian(g.carto, Ellipsoid.WGS84, g.pos);
+      if (g.h === undefined && lookups > 0) {
+        lookups--;
+        const h = globe.getHeight(g.carto);
+        if (h !== undefined) g.h = h;
+      }
+      if (g.posH !== (g.h ?? -1)) {
+        g.carto.height = g.h ?? 2600 * exag;
+        Cartographic.toCartesian(g.carto, Ellipsoid.WGS84, g.pos);
+        g.posH = g.h ?? -1;
+      }
       // must be in front of the camera
       const rel = Cartesian3.subtract(g.pos, cam.positionWC, s2);
       if (Cartesian3.dot(rel, cam.directionWC) <= 0) continue;
@@ -351,7 +370,11 @@ export class CameraDirector {
 
         // magnet glide: slide the glacier toward the screen centre while zooming in
         if (mag) {
-          const c = this.#pickGround(this.#screenCenter());
+          // where the screen centre meets the glacier's level: a ray–plane intersection,
+          // not a terrain pick (that ran every frame and was the main cause of lag)
+          const ray = cam.getPickRay(this.#screenCenter());
+          const plane = Cesium.Plane.fromPointNormal(mag.pos, Ellipsoid.WGS84.geodeticSurfaceNormal(mag.pos, s3));
+          const c = ray && Cesium.IntersectionTests.rayPlane(ray, plane, s4);
           if (c) {
             const shift = Cartesian3.subtract(mag.pos, c, new Cartesian3());
             const up = Ellipsoid.WGS84.geodeticSurfaceNormal(mag.pos, s2);
