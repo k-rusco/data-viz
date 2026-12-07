@@ -124,11 +124,27 @@ strong, b {
   left: 24px;
   bottom: 148px;
   display: flex;
-  align-items: center;
-  gap: 18px;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
   pointer-events: none;
   text-shadow: var(--shadow-text);
   font-variant-numeric: tabular-nums;
+}
+/* the focused glacier's name, an h3 above the big year */
+.readout-name {
+  margin: 0;
+  font-family: var(--font);
+  font-size: clamp(1.05rem, 2.2vw, 1.5rem);
+  font-weight: 700;
+  line-height: 1.15;
+  letter-spacing: 0.01em;
+  color: var(--text);
+}
+.readout-row {
+  display: flex;
+  align-items: center;
+  gap: 18px;
 }
 .readout-year {
   font-family: var(--font-display);
@@ -613,7 +629,8 @@ strong, b {
   .place-tag { padding: 4px 9px; font-size: 0.68rem; }
   .controls { right: 16px; bottom: 146px; }
   .chip { padding: 4px 10px 4px 6px; font-size: 0.72rem; }
-  .readout { left: 16px; bottom: 144px; gap: 12px; }
+  .readout { left: 16px; bottom: 144px; }
+  .readout-row { gap: 12px; }
   .rail { left: 16px; right: 16px; }
 }
 @media (prefers-reduced-motion: reduce) {

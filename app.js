@@ -285,10 +285,17 @@ async function main() {
   // Explicit focus (click, flight) is locked until the user moves the camera; after that
   // the glacier at the centre of the view becomes the focus whenever the camera settles.
   let focusLocked = false;
+  const nameEl = document.getElementById("roName"); // h3 above the big year
+  const showName = (sgi) => {
+    const name = sgi ? bySgi.get(sgi)?.short ?? TAG_LABELS[viewKeyForSgi(sgi)] ?? "" : "";
+    nameEl.textContent = name;
+    nameEl.hidden = !name;
+  };
   const applyFocus = (sgi) => {
     const prev = focus.sgi;
     if (prev === sgi) return;
     focus.focus(sgi);
+    showName(sgi);
   };
   const setFocus = (sgi, lock = true) => {
     focusLocked = lock && !!sgi;
@@ -594,8 +601,8 @@ async function main() {
     if (!panel.hidden && !panel.contains(e.target) && !panelBtn.contains(e.target)) setPanel(false);
   });
 
-  // start on today's ice; the timeline only plays when the user presses play
-  timeline.set(2023);
+  // start in 1850 (the Little Ice Age maximum); the timeline only plays when the user presses play
+  timeline.set(EPOCH_YEARS[0]);
   document.getElementById("loading").classList.add("done");
   const hint = document.getElementById("hint");
   const hideHint = () => hint.classList.add("gone");
