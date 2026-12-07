@@ -493,7 +493,7 @@ strong, b {
   z-index: 6;
   left: 24px;
   right: 24px;
-  bottom: 30px;
+  bottom: 40px; /* the year labels under the track end above the credit line */
   display: grid;
   grid-template-columns: 40px 1fr;
   column-gap: 14px;
@@ -559,6 +559,22 @@ strong, b {
   background: rgba(255, 255, 255, 0.45);
 }
 .tick:hover { color: var(--text); }
+.tick-first { transform: translateX(-3px); }
+.tick-first::before { left: 3px; }
+.tick-quiet { color: transparent; }
+.tick-quiet:hover { color: transparent; }
+/* a dark fade under the timeline and the credit line, so the map never shows through the text */
+.rail::before {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  left: -24px;
+  right: -24px;
+  top: -34px;
+  bottom: -40px;
+  background: linear-gradient(to bottom, rgba(10, 12, 15, 0), rgba(10, 12, 15, 0.62) 45%, rgba(10, 12, 15, 0.8));
+  pointer-events: none;
+}
 .cursor {
   position: absolute;
   top: -8px;
@@ -702,3 +718,35 @@ strong, b {
   background: var(--c);
 }
 .sign-left .sign-leader { margin: 0 0 0 6px; }
+
+/* ---------- mini 3D model of the selected glacier's ice (top right, no panel) ---------- */
+.mini {
+  position: fixed;
+  z-index: 6;
+  top: 12px;
+  right: 16px;
+  width: 440px;
+  color: var(--text);
+  font-family: var(--font);
+  text-align: center;
+  text-shadow: var(--shadow-text);
+  pointer-events: none;
+  user-select: none;
+}
+.mini[hidden] { display: none; }
+/* a soft shadow behind the model (no box): keeps it readable over the map */
+.mini::before {
+  content: "";
+  position: absolute;
+  inset: -20px -10px -10px;
+  z-index: -1;
+  background: radial-gradient(ellipse 50% 50% at 50% 45%, rgba(10, 12, 15, 0.72), rgba(10, 12, 15, 0.45) 55%, transparent 100%);
+}
+.mini-canvas { display: block; cursor: grab; touch-action: none; pointer-events: auto; filter: drop-shadow(0 8px 18px rgba(0, 0, 0, 0.55)); }
+.mini-canvas:active { cursor: grabbing; }
+.mini-num { display: flex; justify-content: center; align-items: baseline; gap: 8px; margin-top: -6px; }
+.mini-num b { font-size: 1.6rem; font-weight: 750; font-variant-numeric: tabular-nums; }
+.mini-num span { font-size: 0.74rem; color: var(--muted); letter-spacing: 0.04em; }
+.mini-key { font-size: 0.64rem; color: var(--faint); }
+.mini-key .k-ghost { display: inline-block; width: 14px; border-top: 1.5px dashed #ffb067; margin-right: 5px; vertical-align: middle; }
+@media (max-width: 900px) { .mini { display: none; } }

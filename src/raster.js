@@ -1,10 +1,10 @@
 /* global Cesium */
-// Overlay layers draped on the terrain: uncovered land per era, ghost ice, 1850 limit.
+// Overlay layers draped on the terrain: uncovered land, ice through time, 1850 limit.
 //
 // Performance design
 //  • Polygons are rasterised once per tile in Web Workers (src/raster-worker.js) into an
 //    "epoch index" (last inventory in which each pixel was ice). Results are cached (LRU)
-//    and shared by all 12 layers (eras, ghosts, today's ice, 1850 limit), so a tile is never traced twice.
+//    and shared by all layers (land, ice per era, 1850 limit), so a tile is never traced twice.
 //  • Each layer turns the index into pixels with a single cheap loop: no polygon work
 //    on the main thread, so toggling or scrubbing never blocks the UI.
 //  • Empty tiles become a shared 1×1 texture (saves GPU memory).
@@ -43,7 +43,7 @@ class TileIndexService {
       return r.arrayBuffer();
     });
     for (let i = 0; i < n; i++) {
-      const w = new Worker(new URL("./raster-worker.js?v=20261207d", import.meta.url));
+      const w = new Worker(new URL("./raster-worker.js?v=20261208d", import.meta.url));
       w.onmessage = (ev) => {
         const m = ev.data;
         if (m.type === "bandAt") {
@@ -143,15 +143,11 @@ class TileIndexService {
     const id = this.nextId++;
     const promise = new Promise((resolve) => this.pending.set(id, { resolve }));
     this.inFlight++;
-    const w = this.workers[this.rr++ % this.workers.length];
-    w.postMessage({
-      type: "tile",
-      id,
-      w: Cesium.Math.toDegrees(rect.west),
-      s: Cesium.Math.toDegrees(rect.south),
-      e: Cesium.Math.toDegrees(rect.east),
-      n: Cesium.Math.toDegrees(rect.north),
-    });
+    // every tile inside one zoom-12 area goes to the same worker, which caches that
+    // area's melt timing (see raster-worker.js)
+    const d = Math.max(0, level - 12);
+    const w = this.workers[((((x >> d) * 73856093) ^ ((y >> d) * 19349663)) >>> 0) % this.workers.length];
+    w.postMessage({ type: "tile", id, level, x, y });
     this.cache.set(key, promise);
     if (this.cache.size > CACHE_TILES) this.cache.delete(this.cache.keys().next().value);
     return promise;
@@ -182,146 +178,99 @@ function isEdge(idx, i, x, y, inside) {
   );
 }
 
-// Level of detail: from far away each era is a solid fill (otherwise it vanishes at
-// country scale). Up close it becomes a faint wash with a crisp contour at the era's
-// edge, like the former-ice-limit lines of a topographic map: the colour stays readable
-// without large saturated blocks drowning the relief.
-const ERA_WASH = 110; // interior alpha up close (0–255)
-const ERA_EDGE = 175; // softened edge: a hint of the boundary, not a competing line
-function paintEra(idx, k, level) {
-  const want = k + 1;
-  const [r, g, b] = hexRgb(ERA_COLORS[k]);
+// ---------------------------------------------------------------- the two map layers
+// LAND (bottom): every patch of land the ice has left, in its era's colour, static.
+// ICE (top): all ice there has been since 1850, opaque, drawn over the land. Each pixel
+// carries when it melts (from the worker), and the layer's colorToAlpha threshold hides
+// every pixel whose time has passed. Moving the timeline changes one number: the ice edge
+// moves smoothly, with no tiles repainted, no layers swapped, no seams, and the land
+// colour shows exactly where the ice has gone, at exactly the same edge.
+//
+// Precision: one ICE layer per era, each with the full 0–254 range for its own era (rings
+// still to melt are 255, gone rings are transparent); only the era in progress is shown.
+// At an inventory year the outgoing and incoming layer show the same picture.
+//
+// Invisible encoding: the melt time is stored in the blue channel and the layer is drawn
+// at saturation 0, with red/green set so the luminance is the same whatever the blue: the
+// ice looks one even grey-white. (Cesium tests colorToAlpha on the raw texel, before the
+// saturation step.) Texture filtering interpolates the time, so the edge glides between
+// pixels. The ice is opaque so no land colour shows through it; a 27 % copy of the relief
+// on top of everything (app.js) gives back the relief the translucent ice used to show.
+
+// Level of detail for the land: from far away each era is a solid fill (otherwise it
+// vanishes at country scale); up close a wash with a crisp contour at the era's edge.
+const ERA_WASH = 130; // interior alpha up close (0–255)
+const ERA_EDGE = 205; // edge
+function paintLand(idx, level) {
   const contour = level >= 10;
-  const inside = (v) => v === want;
+  const cols = ERA_COLORS.map(hexRgb);
   const img = new ImageData(TILE, TILE);
   const d = img.data;
   for (let y = 0, i = 0; y < TILE; y++) {
     for (let x = 0; x < TILE; x++, i++) {
-      if (idx[i] !== want) continue;
+      const v = idx[i];
+      if (!v || v > cols.length) continue;
+      const [r, g, b] = cols[v - 1];
       const j = i * 4;
       d[j] = r;
       d[j + 1] = g;
       d[j + 2] = b;
-      d[j + 3] = !contour ? 255 : isEdge(idx, i, x, y, inside) ? ERA_EDGE : ERA_WASH;
+      d[j + 3] = !contour ? 255 : isEdge(idx, i, x, y, (u) => u === v) ? ERA_EDGE : ERA_WASH;
     }
   }
   return img;
 }
 
-// Ice through time. The ice of every past inventory is split into RINGS by when it
-// melted: ring k = land that was ice in inventory k and is ice-free from inventory k+1
-// on (exactly the land of uncovered-land era k). Each ring is painted as ICE, same
-// colour as today's ice; app.js fades ring k out as the timeline passes through era k
-// while the era-k ember fades in, so the two always add up and the glaciers visibly
-// grow and shrink when you scrub. Rims are drawn only on edges facing land that was
-// never ice, so where rings meet each other the ice stays seamless.
-function paintRing(idx, k, level) {
-  const want = k + 1;
-  const inside = (v) => v !== 0; // rim only against never-glaciated land: rings join seamlessly
-  const rim = level >= 9;
-  const img = new ImageData(TILE, TILE);
-  const d = img.data;
-  for (let y = 0, i = 0; y < TILE; y++) {
-    for (let x = 0; x < TILE; x++, i++) {
-      if (idx[i] !== want) continue;
-      const j = i * 4;
-      if (rim && isEdge(idx, i, x, y, inside)) {
-        d[j] = ICE_EDGE[0]; d[j + 1] = ICE_EDGE[1]; d[j + 2] = ICE_EDGE[2]; d[j + 3] = ICE_EDGE_A;
-      } else {
-        d[j] = ICE_BODY[0]; d[j + 1] = ICE_BODY[1]; d[j + 2] = ICE_BODY[2]; d[j + 3] = ICE_BODY_A;
-      }
-    }
-  }
-  return img;
-}
+// un-premultiplied upload: transparent texels keep their encoded time, so filtering at
+// the edge of the ice never pulls the time towards 0 (no fringe). Cesium uploads textures
+// with flipY, which WebGL ignores for an ImageBitmap: the bitmap must come pre-flipped
+// (as Cesium's own bitmaps do), or the tile is drawn upside down.
+const toBitmap = (img) => createImageBitmap(img, { premultiplyAlpha: "none", imageOrientation: "flipY" });
 
-// ---------------------------------------------------------------- melting edge
-// While the timeline is inside era k, ring k's ice edge moves from the old outline to the
-// new one and the ember of era k follows behind it. Repainting tiles on every step would
-// flicker, so the melt order t (0 = melts first … 1 = melts last, from the worker) is
-// written into the colour as a small, even darkening of all three channels, and the
-// layer's colorToAlpha threshold hides every pixel whose t has passed: one uniform per
-// frame, no new tiles. These "melt" layers are only shown for the era in progress (the
-// slight shading is not visible otherwise); the plain layers show finished eras.
-// Pixels outside the ring carry the key colour at alpha 0, so texture filtering at the
-// edge never darkens a pixel into a visible fringe (needs an un-premultiplied upload,
-// hence ImageBitmap with premultiplyAlpha "none").
-export const MELT_STEPS = 40; // shading depth in 8-bit steps: precision vs. visible shading
-
-function paintMelt(idx, melt, k, base, alphaOf, invert) {
-  const want = k + 1;
-  const [r, g, b] = base;
-  const img = new ImageData(TILE, TILE);
-  const d = img.data;
-  for (let i = 0, j = 0; i < idx.length; i++, j += 4) {
-    if (idx[i] !== want) {
-      d[j] = r;
-      d[j + 1] = g;
-      d[j + 2] = b;
-      continue; // alpha 0
-    }
-    const t = melt[i] / 255;
-    const sh = Math.round((invert ? 1 - t : t) * MELT_STEPS);
-    d[j] = r - sh;
-    d[j + 1] = g - sh;
-    d[j + 2] = b - sh;
-    d[j + 3] = alphaOf(i);
-  }
-  return img;
-}
-const toBitmap = (img) => createImageBitmap(img, { premultiplyAlpha: "none" });
-
-// The ice needs a smooth edge, so its melt order uses the blue channel's full 0–255 range
-// (255 steps per era instead of MELT_STEPS) and the layer is drawn with saturation 0: the
-// colour becomes grey of the pixel's luminance, and red/green are set so that luminance is
-// the same for every t. The encoding is invisible; texture filtering interpolates t, so
-// the cut-off moves continuously, between pixels. (colorToAlpha is tested before the
-// saturation step in Cesium's globe shader, on the raw texel.) Red/green change by at most
-// ~20/255 against blue's 255, so blue alone decides the colorToAlpha distance.
+const ICE_BODY = [226, 229, 232]; // light grey-white
+export const ICE_OPACITY = 185 / 255; // how much the ice used to cover the relief
 const LUM = [0.2125, 0.7154, 0.0721]; // Cesium's czm_saturation weights
-const iceLum = () => LUM[0] * ICE_BODY[0] + LUM[1] * ICE_BODY[1] + LUM[2] * ICE_BODY[2];
-const iceRG = (b) => Math.round((iceLum() - LUM[2] * b) / (LUM[0] + LUM[1]));
-export const ICE_MELT_KEY = () => [iceRG(0), iceRG(0), 0];
-function paintIceMelt(idx, melt, k) {
-  const want = k + 1;
-  const img = new ImageData(TILE, TILE);
-  const d = img.data;
-  for (let i = 0, j = 0; i < idx.length; i++, j += 4) {
-    const v = idx[i];
-    // outside the ring: t of the side it is on (old bare land 0, later ice 1), at alpha 0,
-    // so filtering across the ring's borders never makes a fringe or a gap
-    const b = v === want ? melt[i] : v > want ? 255 : 0;
-    const rg = iceRG(b);
-    d[j] = rg;
-    d[j + 1] = rg;
-    d[j + 2] = b;
-    if (v === want) d[j + 3] = ICE_BODY_A;
-  }
-  return img;
-}
+const lumOf = (c) => LUM[0] * c[0] + LUM[1] * c[1] + LUM[2] * c[2];
+const ICE_L = lumOf(ICE_BODY);
+const ICE_EDGE_L = lumOf([250, 251, 252]);
+/** red = green so that, with blue = b, the luminance is L */
+const rgFor = (L, b) => Math.round((L - LUM[2] * b) / (LUM[0] + LUM[1]));
+export const ICE_KEY = [rgFor(ICE_L, 0), rgFor(ICE_L, 0), 0];
 
-// today's ice: translucent light gray-white. No baked texture: the hillshade underneath
-// shows through, so the ice takes its shading from the real terrain (icefalls, flow
-// lines, ridges) and glows against the dark relief. A brighter band hugs the outline.
-const ICE_BODY = [226, 229, 232]; // light gray-white
-const ICE_BODY_A = 185; // the relief's fine shading shows through; lighting adds the rest
-const ICE_EDGE = [250, 251, 252];
-const ICE_EDGE_A = 240;
-function paintIce(idx, level) {
-  // rim only against land that was never ice: against a melting ring the ice continues
-  const inside = (v) => v !== 0;
+function paintIceEra(idx, melt, k, level) {
+  const nEra = ERA_COLORS.length;
   const rim = level >= 9;
+  const today = (v) => v === nEra + 1;
   const img = new ImageData(TILE, TILE);
   const d = img.data;
+  for (let y = 0, i = 0, j = 0; y < TILE; y++) {
+    for (let x = 0; x < TILE; x++, i++, j += 4) {
+      const v = idx[i];
+      const ring = v - 1;
+      // gone (or never ice): transparent, time 0; still to melt: 255; melting now: its t
+      const b = !v || ring < k ? 0 : ring === k ? melt[i] : 255;
+      // a bright rim where today's ice meets land that was never ice
+      const L = rim && today(v) && isEdge(idx, i, x, y, (u) => u !== 0) ? ICE_EDGE_L : ICE_L;
+      const rg = rgFor(L, b);
+      d[j] = rg;
+      d[j + 1] = rg;
+      d[j + 2] = b;
+      d[j + 3] = !v || ring < k ? 0 : 255;
+    }
+  }
+  // transparent texels next to ice that stays (255) take its time too, so filtering never
+  // pulls a lasting edge towards 0 and it does not erode as the threshold rises
   for (let y = 0, i = 0; y < TILE; y++) {
     for (let x = 0; x < TILE; x++, i++) {
-      if (idx[i] !== 6) continue;
       const j = i * 4;
-      if (rim && isEdge(idx, i, x, y, inside)) {
-        d[j] = ICE_EDGE[0]; d[j + 1] = ICE_EDGE[1]; d[j + 2] = ICE_EDGE[2]; d[j + 3] = ICE_EDGE_A;
-        continue;
+      if (d[j + 3]) continue;
+      const keep = (n) => d[n * 4 + 3] && d[n * 4 + 2] === 255;
+      if ((x > 0 && keep(i - 1)) || (x < TILE - 1 && keep(i + 1)) || (y > 0 && keep(i - TILE)) || (y < TILE - 1 && keep(i + TILE))) {
+        const rg = rgFor(ICE_L, 255);
+        d[j] = rg;
+        d[j + 1] = rg;
+        d[j + 2] = 255;
       }
-      d[j] = ICE_BODY[0]; d[j + 1] = ICE_BODY[1]; d[j + 2] = ICE_BODY[2]; d[j + 3] = ICE_BODY_A;
     }
   }
   return img;
@@ -347,7 +296,7 @@ function paintLimit(idx) {
 class IndexLayerProvider {
   constructor(service, kind, k) {
     this.service = service;
-    this.kind = kind; // 'era' | 'ghost' | 'limit'
+    this.kind = kind; // 'land' | 'ice' | 'limit'
     this.k = k;
     this.tilingScheme = new Cesium.GeographicTilingScheme();
     this.rectangle = Cesium.Rectangle.fromDegrees(...SWISS_RECT_DEG);
@@ -373,9 +322,8 @@ class IndexLayerProvider {
   }
 
   relevant(mask) {
-    if (this.kind === "era") return (mask & (1 << (this.k + 1))) !== 0;
-    if (this.kind === "ice") return (mask & (1 << 6)) !== 0;
-    if (this.kind === "ghost" || this.kind === "ghostMelt" || this.kind === "eraMelt") return (mask & (1 << (this.k + 1))) !== 0; // ring k
+    if (this.kind === "land") return (mask & 0b111110) !== 0;
+    if (this.kind === "ice") return (mask >> (this.k + 1)) !== 0; // ring k or later, or today's ice
     return mask !== 0;
   }
 
@@ -384,22 +332,14 @@ class IndexLayerProvider {
     const rect = this.tilingScheme.tileXYToRectangle(x, y, level);
     const p = this.service.get(x, y, level, rect);
     if (!p) return undefined; // queue full: Cesium retries next frame
-    return p.then(({ idx, mask, melt }) => {
-      if (!this.relevant(mask)) return EMPTY;
-      if (this.kind === "ghostMelt") return toBitmap(paintIceMelt(idx, melt, this.k));
-      if (this.kind === "eraMelt") {
-        const contour = level >= 10;
-        const want = this.k + 1;
-        const inside = (v) => v === want;
-        const alphaOf = (i) => (!contour ? 255 : isEdge(idx, i, i % TILE, (i / TILE) | 0, inside) ? ERA_EDGE : ERA_WASH);
-        return toBitmap(paintMelt(idx, melt, this.k, hexRgb(ERA_COLORS[this.k]), alphaOf, true));
-      }
-      if (this.kind === "era") return toCanvas(paintEra(idx, this.k, level));
-      if (this.kind === "ghost") return toCanvas(paintRing(idx, this.k, level));
-      if (this.kind === "ice") return toCanvas(paintIce(idx, level));
-      const img = paintLimit(idx);
-      return img ? toCanvas(img) : EMPTY;
-    });
+    return p.then((r) => this.paintTile(r, level));
+  }
+  paintTile({ idx, mask, melt }, level) {
+    if (!this.relevant(mask)) return EMPTY;
+    if (this.kind === "ice") return toBitmap(paintIceEra(idx, melt, this.k, level));
+    if (this.kind === "land") return toCanvas(paintLand(idx, level));
+    const img = paintLimit(idx);
+    return img ? toCanvas(img) : EMPTY;
   }
 }
 
@@ -411,53 +351,46 @@ class IndexLayerProvider {
 export function addRetreatLayers(viewer, epochYears, dataUrl) {
   const service = new TileIndexService(dataUrl);
   const layers = viewer.imageryLayers;
-  const eras = [];
-  const ghosts = [];
   const add = (kind, k) => {
     const layer = layers.addImageryProvider(new IndexLayerProvider(service, kind, k));
     layer.alpha = 0;
     return layer;
   };
-  for (let k = 0; k < epochYears.length - 1; k++) {
-    eras.push({ from: epochYears[k], to: epochYears[k + 1], layer: add("era", k) });
+  const nEra = epochYears.length - 1;
+  const land = add("land", 0);
+  const ice = [];
+  for (let k = 0; k < nEra; k++) {
+    const l = add("ice", k);
+    l.colorToAlpha = Cesium.Color.fromBytes(...ICE_KEY, 255);
+    l.saturation = 0; // hides the encoding (see paintIceEra)
+    ice.push(l);
   }
-  // the era in progress: its ember (under the ice) and its ice ring with a moving edge
-  const eraMelt = [];
-  for (let k = 0; k < epochYears.length - 1; k++) eraMelt.push(add("eraMelt", k));
-  for (let k = 0; k < epochYears.length - 1; k++) {
-    ghosts.push({ year: epochYears[k], layer: add("ghost", k) });
-  }
-  const ghostMelt = [];
-  for (let k = 0; k < epochYears.length - 1; k++) ghostMelt.push(add("ghostMelt", k));
-  // key colours: a pixel is hidden when its darkening is below the threshold
-  eraMelt.forEach((l, k) => (l.colorToAlpha = Cesium.Color.fromBytes(...hexRgb(ERA_COLORS[k]), 255)));
-  ghostMelt.forEach((l) => {
-    l.colorToAlpha = Cesium.Color.fromBytes(...ICE_MELT_KEY(), 255);
-    l.saturation = 0; // hides the encoding (see paintIceMelt)
-  });
-  /** era k in progress at fraction f (0–1): move its ice edge and its ember to f */
-  const setMelt = (k, f, { ice = true, ember = true, emberAlpha = 1 } = {}) => {
-    for (let i = 0; i < eraMelt.length; i++) {
-      const active = i === k && f > 0 && f < 1;
-      const a1 = active && ember ? emberAlpha : 0;
-      const a2 = active && ice ? 1 : 0;
-      if (eraMelt[i].alpha !== a1) eraMelt[i].alpha = a1;
-      if (ghostMelt[i].alpha !== a2) ghostMelt[i].alpha = a2;
-    }
-    if (k < 0) return;
-    // ice: hidden where t < f (blue = t × 255, continuous). Ember: hidden where
-    // 1 − t < 1 − f, i.e. shown where t < f; it is coarser (MELT_STEPS), so it runs one
-    // step ahead under the ice: where the ice has gone the ember is always already there
-    const step = 1 / 255;
-    ghostMelt[k].colorToAlphaThreshold = f;
-    eraMelt[k].colorToAlphaThreshold = ((1 - f) * MELT_STEPS - 1) * step;
-  };
-  // today's ice on top of everything it covers
-  const ice = add("ice", 0);
-  ice.alpha = 1;
   const limit = add("limit", 0);
   limit.alpha = 0.8;
-  return { years: epochYears, eras, ghosts, ice, limit, setMelt, pick: (lon, lat) => service.pick(lon, lat), outline: (sgi) => service.outline(sgi), eraSpots: (bbox, avoid) => service.eraSpots(bbox, avoid),
+  let shown = { year: epochYears[0], ice: true, land: true };
+  /**
+   * Show year y: the era it falls in, and how far through it (linear in time, so the
+   * edge moves at a steady pace and never stalls at an inventory year). Before 1850 the
+   * 1850 extent, after the last inventory today's ice.
+   */
+  function setYear(y, { ice: iceOn = true, land: landOn = true } = {}) {
+    shown = { year: y, ice: iceOn, land: landOn };
+    const ys = epochYears;
+    let k = 0;
+    while (k < nEra - 1 && y >= ys[k + 1]) k++;
+    const f = Math.min(1, Math.max(0, (y - ys[k]) / (ys[k + 1] - ys[k])));
+    ice.forEach((l, i) => {
+      const a = iceOn && i === k ? 1 : 0;
+      if (l.alpha !== a) l.alpha = a;
+    });
+    // hidden where t < f; 0 disables colorToAlpha (nothing hidden); the last step keeps
+    // t = 254 (melts at the very end) visible until the era is over
+    const thr = f >= 1 ? 1 : f * (254.5 / 255);
+    if (ice[k].colorToAlphaThreshold !== thr) ice[k].colorToAlphaThreshold = thr;
+    const la = landOn ? 1 : 0;
+    if (land.alpha !== la) land.alpha = la;
+  }
+  return { years: epochYears, land, ice, limit, setYear, get shown() { return shown; }, pick: (lon, lat) => service.pick(lon, lat), outline: (sgi) => service.outline(sgi), eraSpots: (bbox, avoid) => service.eraSpots(bbox, avoid),
     /** outline (flat [lon,lat,...]) of the glacier at lon/lat in each inventory, or null */
     pastOutlines: (lon, lat) => service.ask("pastOutlines", { lon, lat }),
     /** last inventory index+1 in which lon/lat was ice (0 never … 6 today) */

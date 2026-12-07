@@ -1,6 +1,6 @@
 // Timeline rail: annual mass-balance "melt stripes", era legend bands, epoch ticks,
 // a draggable cursor, play/pause, and the kinetic readout above it.
-import { ERA_COLORS } from "./raster.js?v=20261207d";
+import { ERA_COLORS } from "./raster.js?v=20261208d";
 
 export const T0 = 1850;
 export const T1 = 2026;
@@ -76,7 +76,8 @@ export class Timeline {
     for (const y of ys) {
       const t = document.createElement("button");
       t.type = "button";
-      t.className = "tick";
+      // the first label sits inside the track (centred, it would hang off its left end)
+      t.className = `tick${y === ys[0] ? " tick-first" : ""}`;
       t.style.left = `${this.x(y)}%`;
       t.textContent = y;
       t.title = `Swiss Glacier Inventory ${y}: ${fmt(this.stats.area_km2[String(y)])} km²`;
@@ -115,18 +116,47 @@ export class Timeline {
     this.graph = { X, Y, dpr };
     const fontBody = (w, px) => `${w} ${px * dpr}px "GhostsGrotesk", system-ui, sans-serif`;
 
-    // zero baseline (1850 mass) + its label
+    // zero baseline (the ice at the start of the record)
     const y0 = Y(0);
-    g.fillStyle = "rgba(255,255,255,0.28)";
+    g.fillStyle = "rgba(255,255,255,0.22)";
     g.fillRect(0, Math.round(y0), W, Math.max(1, dpr));
-    g.font = fontBody(700, 10);
-    g.fillStyle = "rgba(255,255,255,0.55)";
-    g.textAlign = "left";
-    g.textBaseline = "middle";
-    g.fillText("1850", 4 * dpr, y0 - 8 * dpr);
 
-    // flatline at the 1915 level through the pre-record years, then the measured series
-    const pts = [[T0, vStart], ...this.cum];
+    // the years WITHOUT measurements (before the continuous record): hatched, with the line
+    // dashed and held flat through them, and said so in words
+    const xGap = X(STRIPES_FROM);
+    g.save();
+    g.beginPath();
+    g.rect(0, 0, xGap, H);
+    g.clip();
+    g.fillStyle = "rgba(255,255,255,0.03)";
+    g.fillRect(0, 0, xGap, H);
+    g.strokeStyle = "rgba(255,255,255,0.09)";
+    g.lineWidth = 1 * dpr;
+    const gap = 7 * dpr;
+    for (let x = -H; x < xGap + H; x += gap) {
+      g.beginPath();
+      g.moveTo(x, H);
+      g.lineTo(x + H, 0);
+      g.stroke();
+    }
+    g.restore();
+    g.fillStyle = "rgba(255,255,255,0.3)";
+    g.fillRect(Math.round(xGap), 0, Math.max(1, dpr), H); // where measurements begin
+    if (xGap > 120 * dpr) {
+      g.textAlign = "center";
+      g.textBaseline = "middle";
+      g.font = fontBody(750, 10);
+      g.letterSpacing = `${0.8 * dpr}px`;
+      g.fillStyle = "rgba(255,255,255,0.72)";
+      g.fillText("NO MEASURED DATA", xGap / 2, H * 0.5);
+      g.letterSpacing = "0px";
+      g.font = fontBody(600, 9.5);
+      g.fillStyle = "rgba(255,255,255,0.5)";
+      g.fillText("glacier lines estimated", xGap / 2, H * 0.5 + 14 * dpr);
+    }
+
+    // the measured series, from the start of the continuous record
+    const pts = this.cum;
     g.beginPath();
     pts.forEach(([y, v], i) => (i ? g.lineTo(X(y), Y(v)) : g.moveTo(X(y), Y(v))));
     g.lineTo(X(pts[pts.length - 1][0]), y0);
@@ -143,6 +173,15 @@ export class Timeline {
     g.lineWidth = 2.5 * dpr;
     g.lineJoin = "round";
     g.stroke();
+    // …and dashed through the years without measurements
+    g.beginPath();
+    g.moveTo(X(T0), Y(vStart));
+    g.lineTo(X(STRIPES_FROM), Y(vStart));
+    g.setLineDash([4 * dpr, 4 * dpr]);
+    g.strokeStyle = "rgba(255,255,255,0.45)";
+    g.lineWidth = 1.5 * dpr;
+    g.stroke();
+    g.setLineDash([]);
 
     // the selected year's point on the line
     const v = this.cumAt(this.year);
@@ -156,6 +195,20 @@ export class Timeline {
       g.stroke();
     }
     this.drawnYear = this.year;
+    this.declutterTicks();
+  }
+
+  /** hide a year label that would touch its neighbour (narrow screens); its tick mark stays.
+   *  The latest year always keeps its label, earlier ones give way. */
+  declutterTicks() {
+    const ticks = [...document.querySelectorAll("#ticks .tick")];
+    for (const t of ticks) t.classList.remove("tick-quiet");
+    let keep = null;
+    for (let i = ticks.length - 1; i >= 0; i--) {
+      const r = ticks[i].getBoundingClientRect();
+      if (keep && r.right + 4 > keep.left) ticks[i].classList.add("tick-quiet");
+      else keep = r;
+    }
   }
 
   bindInput() {
