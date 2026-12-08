@@ -458,8 +458,8 @@ strong, b {
   background: rgba(170, 228, 252, 0.45);
   border: 1.5px dashed rgba(236, 250, 255, 0.95);
 }
-.sw-scar { background: conic-gradient(#a04a32, #bb5a30, #d47136, #ec9048, #ffb874, #a04a32); }
-.sw-trail { background: linear-gradient(135deg, transparent 42%, #fff1e2 42% 58%, transparent 58%), radial-gradient(circle, #ffb874 0 30%, transparent 32%); }
+.sw-scar { background: conic-gradient(#4D6707, #769E09, #ADC944, #DFE35F, #FFF7C2, #4D6707); }
+.sw-trail { background: linear-gradient(135deg, transparent 42%, #fff1e2 42% 58%, transparent 58%), radial-gradient(circle, #ADC944 0 30%, transparent 32%); }
 .sw-wall { background: linear-gradient(to top, rgba(110, 190, 240, 0.1), rgba(225, 246, 255, 0.95)); border-radius: 3px; }
 .sw-label { background: rgba(255, 255, 255, 0.12); color: var(--text); }
 

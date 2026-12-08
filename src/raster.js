@@ -17,11 +17,9 @@ const MAX_LEVEL = 15; // ≈ 2.4 m/px: band edges stay crisp up close (Cesium pi
 const CACHE_TILES = 500; // × 128 KB (index + melt order) ≈ 64 MB
 const MAX_IN_FLIGHT = 24;
 
-// Land uncovered in each interval: an ORDINAL ramp in one hue (ember), oldest → newest,
-// newest brightest (recent loss is the news). Validated with the dataviz ordinal checks
-// against the dark relief (#2a2c30): monotone lightness, adjacent ΔL ≥ 0.06, single hue,
-// oldest step ≥ 2:1 contrast (2.3:1) so even 1850–1931 losses stay visible.
-export const ERA_COLORS = ["#a04a32", "#bb5a30", "#d47136", "#ec9048", "#ffb874"];
+// Land uncovered in each interval: an ORDINAL green ramp, oldest → newest,
+// newest lightest (recent loss is the news).
+export const ERA_COLORS = ["#4D6707", "#769E09", "#ADC944", "#DFE35F", "#FFF7C2"];
 export const ICE_COLOR = "#e3e5e8"; // light gray-white (today's ice)
 export const ICE_GLOW = "#f3f4f6"; // highlights on the ice
 
