@@ -6,6 +6,7 @@
   "scripts": {
     "start": "python3 scripts/serve.py 5173",
     "serve": "python3 scripts/serve.py 5173",
+    "build:publish": "python3 scripts/build_publish.py",
     "build:data": ".venv/bin/python -I scripts/build_data.py && python3 -I scripts/pack_epochs.py && python3 -I scripts/build_thickness.py"
   }
 }
