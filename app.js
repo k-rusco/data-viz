@@ -241,7 +241,7 @@ async function main() {
   await viewer.dataSources.add(placesDs);
 
   // ---------- layer state ----------
-  const on = { ice: true, scars: true, retreat: true, thinning: true, labels: true, details: false };
+  const on = { ice: true, scars: true, retreat: true, labels: true, details: false };
   let weightsYear = EPOCH_YEARS[0];
 
   function applyWeights() {
@@ -260,9 +260,6 @@ async function main() {
         break;
       case "retreat":
         retreat.ds.show = value;
-        break;
-      case "thinning":
-        focus.setWalls(value);
         break;
       case "details":
         focus.setDetails(value);
