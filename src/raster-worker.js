@@ -109,10 +109,6 @@ function query(set, w, s, e, n) {
   return [...out].map((i) => set.polys[i]);
 }
 
-// tiles are rasterised with a margin of MARGIN px on every side, so the melt order
-// (below) sees the ice edges just outside the tile and matches across tile seams
-const MARGIN = TILE / 2;
-const PAD = TILE + 2 * MARGIN;
 const canvases = new Map();
 const ctxFor = (size) => {
   if (!canvases.has(size)) canvases.set(size, new OffscreenCanvas(size, size).getContext("2d", { willReadFrequently: true }));
@@ -136,10 +132,25 @@ function drawGroup(group, w, s, e, n, size = TILE) {
     if (!polys.length) return;
     any = true;
     ctx.beginPath();
+    // zoomed out, many outline vertices fall in one pixel: skip those closer than half a
+    // pixel to the last one drawn (same raster, far fewer path segments)
+    const minW = 0.5 / sx;
+    const minH = 0.5 / sy;
     for (const p of polys) {
+      const pb = p.bbox;
+      if (pb[2] - pb[0] < minW && pb[3] - pb[1] < minH) continue; // smaller than a pixel
       for (const r of p.rings) {
-        ctx.moveTo((r[0] - w) * sx, (n - r[1]) * sy);
-        for (let i = 2; i < r.length; i += 2) ctx.lineTo((r[i] - w) * sx, (n - r[i + 1]) * sy);
+        let lx = r[0];
+        let ly = r[1];
+        ctx.moveTo((lx - w) * sx, (n - ly) * sy);
+        for (let i = 2; i < r.length; i += 2) {
+          const x = r[i];
+          const y = r[i + 1];
+          if (Math.abs(x - lx) < minW && Math.abs(y - ly) < minH) continue;
+          lx = x;
+          ly = y;
+          ctx.lineTo((x - w) * sx, (n - y) * sy);
+        }
         ctx.closePath();
       }
     }
@@ -169,13 +180,24 @@ function rasterise(w, s, e, n, size = TILE) {
   return { idx, mask };
 }
 
-// ---------- melt order: where the ice edge is at any moment between two inventories ----------
-// Ring k (idx = k + 1) is ice in inventory k that is gone by inventory k + 1. Its pixels
-// melt from the old ice edge inwards: t = dOut / (dOut + dIn), the relative position
-// between the land that was already free of ice (dOut) and the ice that is still there at
-// the next inventory (dIn). t = 0 melts first, t = 1 last. Where no later ice is nearby
-// (a glacier that vanished) the ice shrinks towards its own middle instead.
+// ---------- melt timing: where the ice edge is at any moment between two inventories ----------
+// GLAMOS gives the ice extent at the inventory years only. Ring k (idx = k + 1) is ice in
+// inventory k that is gone by inventory k + 1. Within it, each pixel gets t (0 = melts at
+// the start of the era, 1 = at its end) from its position between the land already free
+// of ice (dOut) and the ice still there at the next inventory (dIn): t = dOut / (dOut + dIn).
+// So at every inventory year the ice is exactly that inventory's outline, and in between the
+// edge moves steadily from one real outline to the next. Where no later ice is nearby (a
+// glacier that vanished) a patch shrinks towards its own middle: t = dOut / max dOut of
+// that patch.
+//
+// Consistency: the timing is computed once per zoom-level-12 tile (≈ 3.4 × 4.9 km, 13 m/px)
+// with a full tile of margin on every side, and finer tiles interpolate it. So the edge is
+// the same at every zoom and continuous across tile seams. It is interpolated in the
+// continuous "melt time" g = (k + t) / 5, which runs smoothly across ring borders.
 const INF = 0xffff;
+const MELT_LEVEL = 12;
+const MARGIN = TILE;
+const PAD = TILE + 2 * MARGIN;
 function chamfer(d, size) {
   // two-pass 3-4 chamfer distance transform, in place (sources are 0)
   for (let y = 0; y < size; y++) {
@@ -208,26 +230,33 @@ function chamfer(d, size) {
   }
 }
 
-function tileWithMelt(w, s, e, n) {
+const tileRect = (level, x, y) => {
+  const D = 180 / 2 ** level;
+  const w = -180 + x * D;
+  const n = 90 - y * D;
+  return [w, n - D, w + D, n];
+};
+
+/** melt time g ∈ [0, 1] for every pixel of tile (level, x, y), with margin context.
+ *  0 outside the 1850 ice, (k + t) / 5 in ring k, 1 for today's ice. */
+function meltTimes(level, x, y) {
+  const [w, s, e, n] = tileRect(level, x, y);
   const kx = (e - w) / TILE;
   const ky = (n - s) / TILE;
   const big = rasterise(w - kx * MARGIN, s - ky * MARGIN, e + kx * MARGIN, n + ky * MARGIN, PAD);
-  const idx = new Uint8Array(TILE * TILE);
-  const melt = new Uint8Array(TILE * TILE);
-  let mask = 0;
-  for (let y = 0; y < TILE; y++) {
-    const row = (y + MARGIN) * PAD + MARGIN;
-    for (let x = 0; x < TILE; x++) {
-      const v = big.idx[row + x];
-      idx[y * TILE + x] = v;
-      if (v) mask |= 1 << v;
-    }
+  const g = new Float32Array(TILE * TILE);
+  const nEra = sets.length - 1;
+  for (let yy = 0; yy < TILE; yy++) {
+    const row = (yy + MARGIN) * PAD + MARGIN;
+    for (let xx = 0; xx < TILE; xx++) if (big.idx[row + xx] === nEra + 1) g[yy * TILE + xx] = 1;
   }
   const dOut = new Uint16Array(PAD * PAD);
   const dIn = new Uint16Array(PAD * PAD);
-  for (let k = 0; k < sets.length - 1; k++) {
+  const comp = new Int32Array(PAD * PAD);
+  const stack = new Int32Array(PAD * PAD);
+  for (let k = 0; k < nEra; k++) {
     const want = k + 1;
-    if (!(mask & (1 << want))) continue;
+    if (!(big.mask & (1 << want))) continue;
     for (let i = 0; i < big.idx.length; i++) {
       const v = big.idx[i];
       dOut[i] = v < want ? 0 : INF;
@@ -235,19 +264,96 @@ function tileWithMelt(w, s, e, n) {
     }
     chamfer(dOut, PAD);
     chamfer(dIn, PAD);
-    // for ice with no later ice in reach: scale by the deepest such point in view
-    let lone = 0;
-    for (let i = 0; i < big.idx.length; i++) if (big.idx[i] === want && dIn[i] >= INF && dOut[i] > lone) lone = dOut[i];
-    for (let y = 0; y < TILE; y++) {
-      const row = (y + MARGIN) * PAD + MARGIN;
-      for (let x = 0; x < TILE; x++) {
-        const j = row + x;
+    // patches with no later ice in reach: label them, normalise by each patch's deepest point
+    comp.fill(-1);
+    const maxOf = [];
+    for (let i0 = 0; i0 < big.idx.length; i0++) {
+      if (big.idx[i0] !== want || dIn[i0] < INF || comp[i0] >= 0) continue;
+      const id = maxOf.length;
+      let mx = 1;
+      let sp = 0;
+      stack[sp++] = i0;
+      comp[i0] = id;
+      while (sp) {
+        const i = stack[--sp];
+        if (dOut[i] > mx) mx = dOut[i];
+        const px = i % PAD;
+        for (const j of [i - 1, i + 1, i - PAD, i + PAD]) {
+          if (j < 0 || j >= big.idx.length || (j === i - 1 && px === 0) || (j === i + 1 && px === PAD - 1)) continue;
+          if (comp[j] >= 0 || big.idx[j] !== want || dIn[j] < INF) continue;
+          comp[j] = id;
+          stack[sp++] = j;
+        }
+      }
+      maxOf.push(mx);
+    }
+    for (let yy = 0; yy < TILE; yy++) {
+      const row = (yy + MARGIN) * PAD + MARGIN;
+      for (let xx = 0; xx < TILE; xx++) {
+        const j = row + xx;
         if (big.idx[j] !== want) continue;
         const o = dOut[j];
-        const t = dIn[j] < INF ? o / (o + dIn[j]) : lone ? o / lone : 1;
-        melt[y * TILE + x] = Math.round(Math.min(1, t) * 255);
+        const t = dIn[j] < INF ? o / (o + dIn[j]) : o / maxOf[comp[j]];
+        g[yy * TILE + xx] = (k + Math.min(1, t)) / nEra;
       }
     }
+  }
+  return g;
+}
+
+const meltCache = new Map(); // "x/y" at MELT_LEVEL → Float32Array (LRU)
+function meltAt(level, x, y) {
+  if (level <= MELT_LEVEL) return meltTimes(level, x, y);
+  const d = level - MELT_LEVEL;
+  const ax = x >> d;
+  const ay = y >> d;
+  const key = `${ax}/${ay}`;
+  let a = meltCache.get(key);
+  if (a) meltCache.delete(key);
+  else a = meltTimes(MELT_LEVEL, ax, ay);
+  meltCache.set(key, a);
+  if (meltCache.size > 48) meltCache.delete(meltCache.keys().next().value);
+  // bilinear sample of the ancestor's melt time at this tile's pixel centres
+  const f = 2 ** d;
+  const ox = (x - (ax << d)) * TILE;
+  const oy = (y - (ay << d)) * TILE;
+  const g = new Float32Array(TILE * TILE);
+  for (let yy = 0; yy < TILE; yy++) {
+    const v = Math.min(TILE - 1, Math.max(0, (oy + yy + 0.5) / f - 0.5));
+    const y0 = Math.floor(v);
+    const y1 = Math.min(TILE - 1, y0 + 1);
+    const fy = v - y0;
+    for (let xx = 0; xx < TILE; xx++) {
+      const u = Math.min(TILE - 1, Math.max(0, (ox + xx + 0.5) / f - 0.5));
+      const x0 = Math.floor(u);
+      const x1 = Math.min(TILE - 1, x0 + 1);
+      const fx = u - x0;
+      const top = a[y0 * TILE + x0] * (1 - fx) + a[y0 * TILE + x1] * fx;
+      const bot = a[y1 * TILE + x0] * (1 - fx) + a[y1 * TILE + x1] * fx;
+      g[yy * TILE + xx] = top * (1 - fy) + bot * fy;
+    }
+  }
+  return g;
+}
+
+/** tile: ring index per pixel + t within the pixel's own ring (0–254; 255 = today's ice) */
+function tileWithMelt(level, x, y) {
+  const [w, s, e, n] = tileRect(level, x, y);
+  const { idx, mask } = rasterise(w, s, e, n);
+  const g = meltAt(level, x, y);
+  const nEra = sets.length - 1;
+  const melt = new Uint8Array(TILE * TILE);
+  for (let i = 0; i < idx.length; i++) {
+    const v = idx[i];
+    if (!v) continue;
+    if (v === nEra + 1) {
+      melt[i] = 255;
+      continue;
+    }
+    const k = v - 1;
+    // the tile's own outline decides the ring; the (smooth) melt time decides where in it
+    const t = Math.min(1, Math.max(0, g[i] * nEra - k));
+    melt[i] = Math.round(t * 254);
   }
   return { idx, mask, melt };
 }
@@ -574,7 +680,7 @@ self.onmessage = async (ev) => {
   }
   if (m.type === "tile") {
     await ready;
-    const { idx, mask, melt } = tileWithMelt(m.w, m.s, m.e, m.n);
+    const { idx, mask, melt } = tileWithMelt(m.level, m.x, m.y);
     self.postMessage({ type: "tile", id: m.id, idx, mask, melt }, [idx.buffer, melt.buffer]);
   }
 };

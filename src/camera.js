@@ -16,7 +16,7 @@
 // All motion is rigid camera rotation/scaling about a world point, applied in preRender,
 // so it composes with Cesium's own controls instead of fighting them.
 
-import { VIEWS } from "./views.js?v=20261207d";
+import { VIEWS } from "./views.js?v=20261208d";
 
 const { Cartesian2, Cartesian3, Matrix3, Matrix4, Quaternion, Cartographic, HeadingPitchRange, Ellipsoid } = Cesium;
 const toRad = Cesium.Math.toRadians;

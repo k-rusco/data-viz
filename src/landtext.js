@@ -121,7 +121,13 @@ export function createLandText(viewer) {
     const W = scene.canvas.clientWidth;
     const H = scene.canvas.clientHeight;
     const cam = viewer.camera;
+    // screen areas signs must keep clear of (the corner model of the selected glacier)
     const placed = [];
+    const cr = scene.canvas.getBoundingClientRect();
+    for (const el of document.querySelectorAll(".mini:not([hidden])")) {
+      const b = el.getBoundingClientRect();
+      placed.push([b.left - cr.left, b.top - cr.top, b.right - cr.left, b.bottom - cr.top]);
+    }
     const sorted = [...items].sort((a, b) => b.priority - a.priority);
     for (const it of sorted) {
       let show = it.wanted;

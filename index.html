@@ -10,7 +10,7 @@
     <link rel="preload" href="./public/fonts/MonumentGrotesk-Regular.ttf" as="font" type="font/ttf" crossorigin />
     <link rel="preload" href="./public/fonts/MonumentGrotesk-Bold.ttf" as="font" type="font/ttf" crossorigin />
     <link rel="preload" href="./public/fonts/MonumentExtended-Ultrabold.otf" as="font" type="font/otf" crossorigin />
-    <link rel="stylesheet" href="styles.css?v=20261207d" />
+    <link rel="stylesheet" href="styles.css?v=20261208d" />
   </head>
   <body>
     <div id="cesiumContainer"></div>
@@ -69,7 +69,7 @@
         <button type="button" class="place-tag" data-view="plainemorte" aria-pressed="false">Plaine Morte</button>
       </div>
     </nav>
-    <p class="hint" id="hint">Search a glacier · click the ice to see what it lost · click an orange band for that period · double-click to fly in · <kbd>O</kbd> to orbit</p>
+    <p class="hint" id="hint">Search a glacier · click the ice to see what it lost · click an orange band to jump to its year · double-click to fly in · <kbd>O</kbd> to orbit</p>
 
     <!-- Map layers: icon button, bottom right above the timeline -->
     <div class="controls">
@@ -79,7 +79,7 @@
           <button type="button" class="chip on" data-layer="scars"><i class="sw sw-scar"></i>Uncovered land</button>
           <button type="button" class="chip on" data-layer="retreat"><i class="sw sw-trail"></i>Front retreat</button>
           <button type="button" class="chip on" data-layer="thinning"><i class="sw sw-wall"></i>Ice thickness</button>
-          <button type="button" class="chip on" data-layer="labels"><i class="sw sw-label">A</i>Labels</button>
+          <button type="button" class="chip" data-layer="details"><i class="sw sw-label">i</i>Data details</button>
         </div>
       </div>
       <button type="button" id="panelToggle" class="panel-toggle" aria-label="Map layers" title="Map layers" aria-expanded="false" aria-controls="panel">
@@ -114,6 +114,6 @@
       <p>Thawing the Alps…</p>
     </div>
 
-    <script src="app.js?v=20261207d" type="module"></script>
+    <script src="app.js?v=20261208d" type="module"></script>
   </body>
 </html>

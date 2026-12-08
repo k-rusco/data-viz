@@ -12,29 +12,16 @@
 //      in each era's patch: "MELTED 1850–1931", so the map is its own legend
 //
 // Everything else stays context (no labels, no walls), so the scene never clutters.
-import { ICE_COLOR, ICE_GLOW, ERA_COLORS } from "./raster.js?v=20261207d";
+import { ICE_COLOR, ICE_GLOW, ERA_COLORS } from "./raster.js?v=20261208d";
+import { createMiniModel } from "./minimodel.js?v=20261208d";
 
 const RISE_MS = 1500;
-// The wall shows how THICK the ice is, true to scale: as tall as the mean ice thickness,
-// on the same vertical exaggeration as the terrain (so it matches the mountains).
-const WALL_GAIN = 1;
+// The wall marks the selected glacier's ice edge (a selection outline). Its height is the
+// mean ice thickness drawn WALL_GAIN× taller (on the terrain's own exaggeration): mid
+// height, readable without hiding the glacier; it sinks as the ice thins.
+const WALL_GAIN = 3;
 const easeOutCubic = (t) => 1 - (1 - t) ** 3;
 const C = (css, a = 1) => Cesium.Color.fromCssColorString(css).withAlpha(a);
-
-function curtainImage() {
-  const c = document.createElement("canvas");
-  c.width = 4;
-  c.height = 128;
-  const g = c.getContext("2d");
-  const grad = g.createLinearGradient(0, 0, 0, 128);
-  grad.addColorStop(0, "rgba(214,247,255,0.55)"); // top = former ice surface
-  grad.addColorStop(0.1, "rgba(160,228,255,0.2)");
-  grad.addColorStop(0.5, "rgba(130,210,250,0.08)");
-  grad.addColorStop(1, "rgba(110,200,245,0.02)");
-  g.fillStyle = grad;
-  g.fillRect(0, 0, 4, 128);
-  return c;
-}
 
 /** Largest outline ring, resampled to an even spacing (≥ 40 m, ≤ ~700 points) → [[lon,lat]] */
 function wallRing(rings) {
@@ -91,7 +78,6 @@ function interp(series, year) {
 export function createFocus(viewer, { thinGeo, thickness, outline, eraSpots, pastOutlines, basinAreas, retreat, epochYears, stats, landText }) {
   const ds = new Cesium.CustomDataSource("focus");
   viewer.dataSources.add(ds);
-  const curtain = curtainImage();
   // wall + rim are plain primitives we replace ourselves (no entity updater: with the
   // entity API, frequent height changes could leave stale copies of the wall behind)
   const prims = viewer.scene.primitives.add(new Cesium.PrimitiveCollection());
@@ -100,6 +86,7 @@ export function createFocus(viewer, { thinGeo, thickness, outline, eraSpots, pas
   let current = null;
   let token = 0;
   let wallsOn = true;
+  let details = false; // signs: headline + one short line; full detail when switched on
   let year = 2023;
   let band = null; // selected uncovered-land era k (number) or null = follow the timeline
   let scene = null; // the focused glacier's live pieces (see build)
@@ -148,7 +135,11 @@ export function createFocus(viewer, { thinGeo, thickness, outline, eraSpots, pas
     return sampled.get(key);
   };
 
+  // the small 3D model of the selected glacier's ice, in the corner
+  const mini = createMiniModel(document.body);
+
   function clear() {
+    mini.hide();
     ds.entities.removeAll();
     prims.removeAll();
     landText.clear();
@@ -171,10 +162,9 @@ export function createFocus(viewer, { thinGeo, thickness, outline, eraSpots, pas
       const yy = band != null ? epochYears[band] : y;
       const h = thicknessAt(t, yy);
       t.share = h;
-      t.text?.setShow(true);
-      t.text?.setLines(thickLines(h, t, yy, band != null));
       t.wall?.setOutline(band != null ? band : inventoryAt(y));
       t.wall?.setShare(h);
+      mini.set(y, h, band);
     }
     if (sc.retreat) {
       const r = sc.retreat;
@@ -201,11 +191,13 @@ export function createFocus(viewer, { thinGeo, thickness, outline, eraSpots, pas
   }
 
   /** the inventory whose ice best matches year y (switches at the midpoint between two) */
+  /** the latest inventory at or before year y: the wall stands on that SURVEYED ice edge.
+   *  The ice (raster.js) draws back from it during the era and reaches the next surveyed
+   *  edge exactly at the next inventory year, which is when the wall moves there. */
   const inventoryAt = (y) => {
     const ys = epochYears;
     let i = 0;
     while (i < ys.length - 1 && y >= ys[i + 1]) i++;
-    if (i < ys.length - 1 && y - ys[i] > (ys[i + 1] - ys[i]) / 2) i++;
     return i;
   };
 
@@ -226,11 +218,21 @@ export function createFocus(viewer, { thinGeo, thickness, outline, eraSpots, pas
   const basinLines = (b, y) => {
     const a0 = b.areas[0];
     const a = basinArea(b, y);
-    const pct = Math.max(0, Math.round((1 - a / a0) * 100));
+    // inventories can map a little MORE ice in the basin than 1850 did (different survey
+    // methods): then nothing is reported as gone, rather than a negative loss
+    const gone = Math.max(0, a0 - a);
+    const pct = Math.round((gone / a0) * 100);
+    if (!details) return [
+      { text: pct > 0 ? `−${pct} %` : "0 %", size: 1, weight: 750 },
+      { text: "OF THE 1850 ICE GONE", size: 0.27, weight: 750, spacing: 0.06 },
+    ];
     const lines = [
-      { text: `−${pct} %`, size: 1, weight: 750 },
+      { text: pct > 0 ? `−${pct} %` : "0 %", size: 1, weight: 750 },
       {
-        text: `OF THE 1850 ICE IN THIS BASIN GONE BY ${Math.round(y)} · −${(a0 - a).toFixed(a0 - a < 10 ? 1 : 0)} KM²`,
+        text:
+          gone >= 0.05
+            ? `OF THE 1850 ICE IN THIS BASIN GONE BY ${Math.round(y)} · −${gone.toFixed(gone < 10 ? 1 : 0)} KM²`
+            : `OF THE 1850 ICE IN THIS BASIN GONE BY ${Math.round(y)}`,
         size: 0.27,
         weight: 750,
         spacing: 0.05,
@@ -260,32 +262,13 @@ export function createFocus(viewer, { thinGeo, thickness, outline, eraSpots, pas
     return lines;
   };
 
-  const thickLines = (h, t, y, isBand) => {
-    const m = Math.round(h);
-    const estimated = t.loss && Math.abs(Math.round(y) - t.ref) > 1;
-    return [
-      { text: `${estimated ? "≈ " : ""}${m} m`, size: 1, weight: 750 },
-      {
-        text: isBand ? `MEAN ICE THICKNESS IN ${Math.round(y)}` : `MEAN ICE THICKNESS · ${Math.round(y)}`,
-        size: 0.27,
-        weight: 750,
-        spacing: 0.06,
-      },
-      {
-        text: isBand
-          ? `WALL ON THE ${Math.round(y)} ICE EDGE · TRUE TO SCALE`
-          : `UP TO ${Math.round(t.hMax)} M DEEP · ≈ ${Math.max(1, Math.round(m / 3))}-STOREY WALL, TRUE TO SCALE`,
-        size: 0.2,
-        weight: 700,
-        spacing: 0.08,
-        alpha: 0.8,
-      },
-    ];
-  };
-  const retreatLines = (km, r) => [
+  const retreatLines = (km, r) => details ? [
     { text: `−${km.toFixed(2)} km`, size: 1, weight: 750 },
     { text: `FRONT RETREAT SINCE ${r.start}`, size: 0.27, weight: 750, spacing: 0.06 },
     { text: `≈ ${walkMin(km)} MIN WALK UP THE VALLEY`, size: 0.2, weight: 700, spacing: 0.08, alpha: 0.8 },
+  ] : [
+    { text: `−${km.toFixed(2)} km`, size: 1, weight: 750 },
+    { text: "FRONT RETREAT", size: 0.27, weight: 750, spacing: 0.06 },
   ];
 
   // ---------------------------------------------------------------- build
@@ -429,23 +412,9 @@ export function createFocus(viewer, { thinGeo, thickness, outline, eraSpots, pas
       const p = thin?.properties;
       const t = { h, hMax, ref, loss: p ? Math.abs(p.dh) : 0, start: p?.start, end: p?.end, share: 0 };
       scene.thick = t;
-      t.text = landText.add({
-        lon: iceSpot.lon,
-        lat: iceSpot.lat,
-        screenPx: 300,
-        minM: 1000,
-        maxM: 6000,
-        lines: thickLines(thicknessAt(t, year), t, year, false),
-        color: ICE_COLOR,
-        // pinned to the top of the wall, on whichever side faces the viewer
-        anchors: () => t.wall?.anchors() ?? null,
-        priority: 3,
-        show: false,
-      });
-      if (wallsOn) {
-        // the glacier's outline in every inventory (the polygon containing its ice today),
-        // so the wall can stand on the ice edge of whichever year is shown
-        const outlineFor = async (k) => {
+      // the glacier's outline in every inventory (the polygon containing its ice today),
+      // so the wall (and the corner model) can stand on the ice edge of the year shown
+      const outlineFor = async (k) => {
           const flat = past?.[k] ?? (k === epochYears.length - 1 ? null : undefined);
           const src = flat ? [flat] : k === epochYears.length - 1 ? rings : null;
           if (!src) return null;
@@ -456,8 +425,12 @@ export function createFocus(viewer, { thinGeo, thickness, outline, eraSpots, pas
           const c = all.filter((q) => Number.isFinite(q.height));
           if (c.length < all.length) sampled.delete(key);
           return c.length >= 8 ? c : null;
-        };
-        t.wall = buildWall(outlineFor, WALL_GAIN, ex, my);
+      };
+      mini.show({ outlineFor, epochYears, ex, gain: WALL_GAIN, h0: thicknessAt(t, epochYears[0]) });
+      if (wallsOn) {
+        // the wall is built as tall as the thickest the glacier has been (1850)
+        const maxH = Math.max(...epochYears.map((yy) => thicknessAt(t, yy)), t.h);
+        t.wall = buildWall(outlineFor, WALL_GAIN, ex, my, maxH);
       }
     } else {
       // not in the thickness survey: the ice's size today, painted on it
@@ -481,37 +454,66 @@ export function createFocus(viewer, { thinGeo, thickness, outline, eraSpots, pas
 
   /**
    * The glass wall. It stands on the ice edge of one inventory (setOutline) and is as tall
-   * as a share of the drawn loss (setShare); both follow the timeline or a clicked band.
-   * Wall + rim are plain primitives replaced in one step on every change.
+   * as the mean ice thickness (setShare); both follow the timeline or a clicked band.
+   * No flicker while sliding: the wall's geometry is built ONCE per ice edge, as tall as
+   * the thickest the ice has been, and the timeline only moves a shader uniform that cuts
+   * it off at the current thickness (and the rim line's positions). Nothing is rebuilt and
+   * no texture is loaded while the timeline moves. The glass shading is computed in the
+   * shader too (no image material, which loads asynchronously and blinks on every rebuild).
    */
-  function buildWall(outlineFor, drawn, ex, my) {
-    const st = { rise: 0, share: scene.thick.share, k: -1, c: null, drawnF: -1, wall: null, rim: null };
+  function buildWall(outlineFor, drawn, ex, my, maxH) {
+    const st = { rise: 0, share: scene.thick.share, k: -1, c: null, builtFor: null, wall: null, mat: null, rim: null };
     const t0 = performance.now();
     const cache = new Map(); // k → Promise<c|null>
+    const span = drawn * maxH * ex * 1.02 + 1; // scene metres of wall above the ice edge
+    const rimLines = prims.add(new Cesium.PolylineCollection());
+    st.rim = rimLines.add({ positions: [], width: 2, material: Cesium.Material.fromType("Color", { color: C(ICE_GLOW, 0.7) }), show: false });
 
-    const draw = (f, force = false) => {
-      if (my !== token || (!force && Math.abs(f - st.drawnF) < 0.002)) return;
-      st.drawnF = f;
+    /** (re)build the wall for the current ice edge, at full height; the shader cuts it */
+    function build() {
       if (st.wall) prims.remove(st.wall);
-      if (st.rim) prims.remove(st.rim);
-      st.wall = st.rim = null;
+      st.wall = st.mat = null;
+      st.builtFor = st.c;
       const c = st.c;
-      if (!c || f < 0.004) return;
-      const pos = c.map((q) => Cesium.Cartesian3.fromRadians(q.longitude, q.latitude, 0));
-      const lo = c.map((q) => q.height * ex - 4);
-      const hi = c.map((q) => (q.height + drawn * f) * ex);
+      if (!c) return;
+      // like the original wall: it hugs the terrain along the ice edge, a band of even
+      // height above the ground. Every column reaches from `depth` below the ground to
+      // `span` above it, so the shader turns its texture coordinate into "metres above the
+      // ground" with one formula.
+      const top = c.map((q) => q.height);
+      const depth = 4;
+      st.mat = new Cesium.Material({
+        fabric: {
+          type: "IceWallCut",
+          uniforms: { level: 0, depth, span },
+          source: `czm_material czm_getMaterial(czm_materialInput mi) {
+            czm_material m = czm_getDefaultMaterial(mi);
+            float h = mi.st.t * (depth + span) - depth;   // scene metres above the ice edge
+            if (h > level) discard;                      // above the ice surface this year
+            float v = (level - h) / max(level, 1.0);     // 0 at the ice surface, 1 at the edge
+            float a = v < 0.1 ? mix(0.55, 0.2, v / 0.1)
+                    : v < 0.5 ? mix(0.2, 0.08, (v - 0.1) / 0.4)
+                    : mix(0.08, 0.02, clamp((v - 0.5) / 0.5, 0.0, 1.0));
+            vec3 top = vec3(0.839, 0.969, 1.0), mid = vec3(0.627, 0.894, 1.0), low = vec3(0.431, 0.784, 0.961);
+            m.diffuse = v < 0.1 ? mix(top, mid, v / 0.1) : mix(mid, low, clamp((v - 0.1) / 0.9, 0.0, 1.0));
+            m.alpha = a;
+            return m;
+          }`,
+        },
+        translucent: true,
+      });
       st.wall = prims.add(
         new Cesium.Primitive({
           geometryInstances: new Cesium.GeometryInstance({
             geometry: new Cesium.WallGeometry({
-              positions: pos,
-              minimumHeights: lo,
-              maximumHeights: hi,
+              positions: c.map((q) => Cesium.Cartesian3.fromRadians(q.longitude, q.latitude, 0)),
+              minimumHeights: top.map((h) => h * ex - depth),
+              maximumHeights: top.map((h) => h * ex + span),
               vertexFormat: Cesium.MaterialAppearance.MaterialSupport.TEXTURED.vertexFormat,
             }),
           }),
           appearance: new Cesium.MaterialAppearance({
-            material: Cesium.Material.fromType("Image", { image: curtain }),
+            material: st.mat,
             materialSupport: Cesium.MaterialAppearance.MaterialSupport.TEXTURED,
             translucent: true,
             faceForward: true,
@@ -521,23 +523,23 @@ export function createFocus(viewer, { thinGeo, thickness, outline, eraSpots, pas
           asynchronous: false,
         })
       );
-      // the former ice surface: one softly glowing line along the top of the wall
-      st.rim = prims.add(
-        new Cesium.Primitive({
-          geometryInstances: new Cesium.GeometryInstance({
-            geometry: new Cesium.PolylineGeometry({
-              positions: c.map((q, i) => Cesium.Cartesian3.fromRadians(q.longitude, q.latitude, hi[i])),
-              width: 3,
-              arcType: Cesium.ArcType.NONE,
-              vertexFormat: Cesium.PolylineMaterialAppearance.VERTEX_FORMAT,
-            }),
-          }),
-          appearance: new Cesium.PolylineMaterialAppearance({
-            material: Cesium.Material.fromType("PolylineGlow", { color: C(ICE_GLOW, 0.55), glowPower: 0.3, taperPower: 1 }),
-          }),
-          asynchronous: false,
-        })
-      );
+    }
+
+    const draw = (f) => {
+      if (my !== token) return;
+      if (st.c !== st.builtFor) build();
+      const c = st.c;
+      const on = !!c && f >= 0.004;
+      const level = drawn * f * ex;
+      if (st.wall) {
+        st.wall.show = on;
+        st.mat.uniforms.level = level;
+      }
+      st.rim.show = on;
+      if (on) {
+        // the ice surface: one thin, steady line along the top of the wall
+        st.rim.positions = c.map((q) => Cesium.Cartesian3.fromRadians(q.longitude, q.latitude, q.height * ex + level));
+      }
     };
     const current = () => st.rise * st.share;
 
@@ -574,7 +576,7 @@ export function createFocus(viewer, { thinGeo, thickness, outline, eraSpots, pas
           if (my !== token || st.k !== k) return;
           if (!c) cache.delete(k); // failed or no ice that year: allow a retry later
           st.c = c;
-          draw(current(), true);
+          draw(current());
         });
       },
     };
@@ -617,6 +619,12 @@ export function createFocus(viewer, { thinGeo, thickness, outline, eraSpots, pas
     /** lon/lat box around the focused glacier where its bands are (null if none) */
     get area() {
       return scene?.area ?? null;
+    },
+    /** signs: full detail (true) or headline + one short line (false, the default) */
+    setDetails(on) {
+      if (details === on) return;
+      details = on;
+      applyYear();
     },
     setWalls(on) {
       wallsOn = on;

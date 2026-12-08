@@ -1,15 +1,14 @@
 /* global Cesium */
-import { SWISS_RECT_DEG, addRetreatLayers, ERA_COLORS } from "./src/raster.js?v=20261207d";
-import { addRetreat } from "./src/retreat.js?v=20261207d";
-import { createFocus } from "./src/focus.js?v=20261207d";
-import { createLandText } from "./src/landtext.js?v=20261207d";
-import { Timeline } from "./src/timeline.js?v=20261207d";
-import { VIEWS, setView, viewKeyForSgi } from "./src/views.js?v=20261207d";
-import { CameraDirector } from "./src/camera.js?v=20261207d";
-import { displayName } from "./src/names.js?v=20261207d";
+import { SWISS_RECT_DEG, addRetreatLayers, ERA_COLORS, ICE_OPACITY } from "./src/raster.js?v=20261208d";
+import { addRetreat } from "./src/retreat.js?v=20261208d";
+import { createFocus } from "./src/focus.js?v=20261208d";
+import { createLandText } from "./src/landtext.js?v=20261208d";
+import { Timeline } from "./src/timeline.js?v=20261208d";
+import { VIEWS, setView, viewKeyForSgi } from "./src/views.js?v=20261208d";
+import { CameraDirector } from "./src/camera.js?v=20261208d";
+import { displayName } from "./src/names.js?v=20261208d";
 
 const EPOCH_YEARS = [1850, 1931, 1973, 2010, 2016, 2023];
-const ERA_MAX_ALPHA = 0.88; // up close the era fill is a faint wash + contour (see raster.js)
 const FOCUS_MAX_HEIGHT = 75000; // above this the view is regional/national: no single-glacier focus
 
 function solidImagery(css) {
@@ -159,6 +158,20 @@ async function main() {
 
   // outlines are fetched once (compact binary) and rasterised inside Web Workers
   const retreatLayers = addRetreatLayers(viewer, EPOCH_YEARS, "./public/data/epochs.bin");
+  // the ice is opaque (so no land colour shows through it); a copy of the relief on top
+  // at the share the translucent ice used to let through gives the ice its relief back
+  // (and leaves the rest of the map unchanged: relief over relief)
+  const reliefTop = viewer.imageryLayers.addImageryProvider(
+    new Cesium.UrlTemplateImageryProvider({
+      url: "https://wmts.geo.admin.ch/1.0.0/ch.swisstopo.swissalti3d-reliefschattierung/default/current/3857/{z}/{x}/{y}.png",
+      credit: "© swisstopo",
+      maximumLevel: 16,
+      rectangle: Cesium.Rectangle.fromDegrees(...SWISS_RECT_DEG),
+    })
+  );
+  const reliefBase = viewer.imageryLayers.get(1);
+  for (const k of ["brightness", "contrast", "gamma", "saturation"]) reliefTop[k] = reliefBase[k];
+  reliefTop.alpha = 1 - ICE_OPACITY;
   const [stats, termini, thinGeo, thickness, labelsDs, placesDs] = await dataP;
   let retreat = null;
 
@@ -227,30 +240,14 @@ async function main() {
   await viewer.dataSources.add(placesDs);
 
   // ---------- layer state ----------
-  const on = { ice: true, scars: true, retreat: true, thinning: true, labels: true };
-  let weights = null;
+  const on = { ice: true, scars: true, retreat: true, thinning: true, labels: true, details: false };
   let weightsYear = EPOCH_YEARS[0];
 
   function applyWeights() {
-    if (!weights) return;
-    // alpha only: toggling `show` makes Cesium drop and re-request every tile
-    const setA = (layer, a) => {
-      if (layer.alpha !== a) layer.alpha = a;
-    };
-    // ice ring i (the ice that melted during era i) is exactly the complement of era i's
-    // uncovered land. A finished era shows its ember, a future one its ice; during the era
-    // in progress the ice edge moves from the old outline to the new one and the ember
-    // follows behind it, so the glaciers really shrink and grow as you scrub
-    const w = weights.eras;
-    const k = w.findIndex((f) => f > 0 && f < 1);
-    // the edge moves at a steady pace through the era (no easing, so it never stalls at
-    // an inventory year)
-    const yr = weightsYear;
-    const melt = k >= 0 ? Math.min(1, Math.max(0, (yr - EPOCH_YEARS[k]) / (EPOCH_YEARS[k + 1] - EPOCH_YEARS[k]))) : 0;
-    retreatLayers.eras.forEach((e, i) => setA(e.layer, on.scars && w[i] >= 1 ? ERA_MAX_ALPHA : 0));
-    retreatLayers.ghosts.forEach((g, i) => setA(g.layer, on.ice && w[i] <= 0 ? 1 : 0));
-    retreatLayers.setMelt(k, melt, { ice: on.ice, ember: on.scars, emberAlpha: ERA_MAX_ALPHA });
-    setA(retreatLayers.limit, on.scars ? 0.8 : 0);
+    // the ice edge follows the year exactly (see raster.js): one threshold per frame
+    retreatLayers.setYear(weightsYear, { ice: on.ice, land: on.scars });
+    const la = on.scars ? 0.8 : 0;
+    if (retreatLayers.limit.alpha !== la) retreatLayers.limit.alpha = la;
   }
 
   function setLayer(key, value) {
@@ -258,7 +255,6 @@ async function main() {
     document.querySelector(`.chip[data-layer="${key}"]`)?.classList.toggle("on", value);
     switch (key) {
       case "ice":
-        retreatLayers.ice.alpha = value ? 1 : 0;
         applyWeights();
         break;
       case "retreat":
@@ -266,6 +262,9 @@ async function main() {
         break;
       case "thinning":
         focus.setWalls(value);
+        break;
+      case "details":
+        focus.setDetails(value);
         break;
       case "labels":
         labelsDs.show = value;
@@ -280,7 +279,6 @@ async function main() {
     stats,
     epochYears: EPOCH_YEARS,
     onChange: (year, w) => {
-      weights = w;
       weightsYear = year;
       applyWeights();
       retreat.setYear(year);
@@ -308,10 +306,18 @@ async function main() {
     nameEl.textContent = name;
     nameEl.hidden = !name;
   };
+  // the selected glacier's own map label is hidden: its name is above the year, and the
+  // label would sit on the ruler and the wall
+  const labelOf = (sgi) =>
+    sgi ? labelsDs.entities.values.find((e) => String(e.properties?.sgi_id?.getValue?.()) === sgi) : null;
   const applyFocus = (sgi) => {
     const prev = focus.sgi;
     if (prev === sgi) return;
+    const was = labelOf(prev);
+    if (was?.label) was.show = true;
     focus.focus(sgi);
+    const now = labelOf(sgi);
+    if (now) now.show = false;
     showName(sgi);
   };
   const setFocus = (sgi, lock = true) => {
@@ -321,12 +327,13 @@ async function main() {
   const unlock = () => (focusLocked = false);
   viewer.scene.canvas.addEventListener("pointerdown", unlock);
   viewer.scene.canvas.addEventListener("wheel", unlock, { passive: true });
+  // the GROUND under the pointer: the terrain itself, not whatever is drawn in front of it
+  // (pickPosition would hit the glass wall, the ruler or a sign and return a point in the
+  // air, kilometres from the land the user pointed at)
   const lonLatAt = (px) => {
-    let pos = viewer.scene.pickPosition(px);
-    if (!Cesium.defined(pos)) {
-      const ray = viewer.camera.getPickRay(px);
-      pos = ray && viewer.scene.globe.pick(ray, viewer.scene);
-    }
+    const ray = viewer.camera.getPickRay(px);
+    let pos = ray && viewer.scene.globe.pick(ray, viewer.scene);
+    if (!Cesium.defined(pos)) pos = viewer.scene.pickPosition(px);
     if (!Cesium.defined(pos)) return null;
     const c = Cesium.Cartographic.fromCartesian(pos);
     return [Cesium.Math.toDegrees(c.longitude), Cesium.Math.toDegrees(c.latitude)];
@@ -591,17 +598,20 @@ async function main() {
       syncSearchField(props.sgi_id);
       return;
     }
-    // a click on uncovered land: select the glacier that left it, showing that period
-    // (on the selected glacier's own bands: toggle the period)
+    // a click on uncovered land: jump straight to the year of that band's ice edge (its
+    // outer border, e.g. 1931): the map then shows the 1931 inventory outline, the wall
+    // stands on the 1931 edge, and every number is the 1931 one. The glacier that left
+    // the land is selected.
     const b = await retreatLayers.bandAt(ll[0], ll[1]);
     const k = b.v - 1;
-    const shown = k >= 0 && k <= 4 && timeline.year >= EPOCH_YEARS[k + 1] - 0.5; // band visible
-    if (!shown || !b.sgi) return focus.selectBand(null);
-    if (b.sgi === focus.sgi) return focus.selectBand(focus.band === k ? null : k);
-    setFocus(b.sgi);
-    focus.selectBand(k);
-    markView(viewKeyForSgi(b.sgi));
-    syncSearchField(b.sgi);
+    if (!(k >= 0 && k <= 4)) return focus.selectBand(null);
+    if (b.sgi && b.sgi !== focus.sgi) {
+      setFocus(b.sgi);
+      markView(viewKeyForSgi(b.sgi));
+      syncSearchField(b.sgi);
+    }
+    timeline.stop();
+    timeline.set(EPOCH_YEARS[k]);
   }, Cesium.ScreenSpaceEventType.LEFT_CLICK);
 
   // ---------- hover: show what a click would do ----------
@@ -682,13 +692,12 @@ async function main() {
       // uncovered land: whose ice was it? (the 1850 ice area it lies in)
       const b = await retreatLayers.bandAt(ll[0], ll[1]);
       const k = b.v - 1;
-      if (k >= 0 && k <= 4 && timeline.year >= EPOCH_YEARS[k + 1] - 0.5) {
+      if (k >= 0 && k <= 4 && Math.abs(timeline.year - EPOCH_YEARS[k]) > 0.5) {
         const period = `${EPOCH_YEARS[k]}–${EPOCH_YEARS[k + 1]}`;
         if (b.sgi && b.sgi === focus.sgi) {
           focus.hoverBand(k);
-          const sel = focus.band === k;
           return setTip(
-            `<b>Ice edge of ${EPOCH_YEARS[k]}</b><span>melted ${period} · ${sel ? "click to go back" : "click to see the ice then"}</span>`,
+            `<b>Ice edge of ${EPOCH_YEARS[k]}</b><span>melted ${period} · click to jump to ${EPOCH_YEARS[k]}</span>`,
             ERA_COLORS[k],
             x,
             y
@@ -697,16 +706,14 @@ async function main() {
         focus.hoverBand(null);
         if (b.sgi) {
           return setTip(
-            `<b>Land left by ${(b.name || "a glacier").split(" / ")[0]}</b><span>melted ${period} · click to explore</span>`,
+            `<b>Land left by ${(b.name || "a glacier").split(" / ")[0]}</b><span>ice edge of ${EPOCH_YEARS[k]} · click to jump to ${EPOCH_YEARS[k]}</span>`,
             ERA_COLORS[k],
             x,
             y
           );
         }
         // no glacier is left in this 1850 ice area: nothing to select, but worth saying
-        setTip(`<b>Ice gone</b><span>melted ${period} · this glacier has disappeared</span>`, ERA_COLORS[k], x, y);
-        canvas.style.cursor = "";
-        return;
+        return setTip(`<b>Ice gone</b><span>this glacier has disappeared · click to jump to ${EPOCH_YEARS[k]}</span>`, ERA_COLORS[k], x, y);
       }
       clearHover();
     } finally {
@@ -763,7 +770,15 @@ async function main() {
   });
 
   // start in 1850 (the Little Ice Age maximum); the timeline only plays when the user presses play
+  // warm-up behind the loading screen: render once inside every era, so the globe shader
+  // for each era's layer combination is compiled now, not as a hitch on first scrubbing
+  for (let i = 0; i < EPOCH_YEARS.length - 1; i++) {
+    timeline.set((EPOCH_YEARS[i] + EPOCH_YEARS[i + 1]) / 2);
+    viewer.render();
+  }
   timeline.set(EPOCH_YEARS[0]);
+  // ?debug in the URL exposes the app's pieces for testing in the console
+  if (new URLSearchParams(location.search).has("debug")) window.__app = { viewer, timeline, focus, retreatLayers, director, setView };
   document.getElementById("loading").classList.add("done");
   const hint = document.getElementById("hint");
   const hideHint = () => hint.classList.add("gone");
