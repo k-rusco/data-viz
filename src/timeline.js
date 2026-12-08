@@ -1,6 +1,6 @@
 // Timeline rail: annual mass-balance "melt stripes", era legend bands, epoch ticks,
 // a draggable cursor, play/pause, and the kinetic readout above it.
-import { ERA_COLORS } from "./raster.js?v=20261208m";
+import { ERA_COLORS } from "./raster.js?v=20261208p";
 
 export const T0 = 1850;
 export const T1 = 2026;
@@ -42,16 +42,32 @@ export class Timeline {
     this.track = document.getElementById("track");
     this.cursor = document.getElementById("cursor");
     this.cursorLabel = document.getElementById("cursorLabel");
+    this.previewEl = document.getElementById("cursorPreview");
+    this.previewLabel = document.getElementById("cursorPreviewLabel");
+    this.previewYear = null; // animated ghost position (independent of this.year)
+    this.previewTarget = null;
+    this.previewAnim = 0;
     this.tip = document.getElementById("tip");
     this.stripes = document.getElementById("stripes");
     this.playBtn = document.getElementById("play");
     this.playIcon = document.getElementById("playIcon");
+
+    this.inputLocked = false;
+    this.onInputLockedInteract = null; // fired once when the user tries the rail while locked
 
     this.buildBands();
     this.drawStripes();
     window.addEventListener("resize", () => this.drawStripes());
     this.bindInput();
     this.set(this.year);
+  }
+
+  /** Block scrub / play / tick jumps. A locked interaction still fires onInputLockedInteract. */
+  setInputLocked(locked) {
+    this.inputLocked = !!locked;
+    this.track?.classList.toggle("locked", this.inputLocked);
+    this.playBtn?.classList.toggle("locked", this.inputLocked);
+    if (this.playBtn) this.playBtn.disabled = this.inputLocked;
   }
 
   x(year) {
@@ -83,6 +99,12 @@ export class Timeline {
       t.title = `Swiss Glacier Inventory ${y}: ${fmt(this.stats.area_km2[String(y)])} km²`;
       t.addEventListener("click", (e) => {
         e.stopPropagation();
+        if (this.inputLocked) {
+          const cb = this.onInputLockedInteract;
+          this.onInputLockedInteract = null;
+          cb?.();
+        }
+        if (this.inputLocked) return;
         this.stop();
         this.animateTo(y, 1.2);
       });
@@ -216,9 +238,24 @@ export class Timeline {
       const r = this.track.getBoundingClientRect();
       return T0 + clamp01((clientX - r.left) / r.width) * (T1 - T0);
     };
+    const tryUnlock = () => {
+      if (!this.inputLocked) return false;
+      const cb = this.onInputLockedInteract;
+      this.onInputLockedInteract = null;
+      cb?.();
+      return true;
+    };
     let dragging = false;
     this.track.addEventListener("pointerdown", (e) => {
       if (e.target.classList.contains("tick")) return;
+      if (tryUnlock()) {
+        // first click while locked: accept the year, then open scrubbing
+        this.stop();
+        this.set(yearAt(e.clientX));
+        dragging = true;
+        this.track.setPointerCapture(e.pointerId);
+        return;
+      }
       dragging = true;
       this.track.setPointerCapture(e.pointerId);
       this.stop();
@@ -226,12 +263,19 @@ export class Timeline {
     });
     this.track.addEventListener("pointermove", (e) => {
       const y = yearAt(e.clientX);
-      if (dragging) this.set(y);
+      if (dragging && !this.inputLocked) this.set(y);
       this.showTip(Math.round(y), e.clientX);
     });
     this.track.addEventListener("pointerup", () => (dragging = false));
     this.track.addEventListener("pointerleave", () => this.tip.classList.add("hidden"));
     this.track.addEventListener("keydown", (e) => {
+      if (this.inputLocked) {
+        if (e.key === "ArrowRight" || e.key === "ArrowLeft" || e.key === " ") {
+          e.preventDefault();
+          tryUnlock();
+        }
+        return;
+      }
       const step = e.shiftKey ? 10 : 1;
       if (e.key === "ArrowRight") this.set(Math.min(T1, Math.round(this.year) + step));
       else if (e.key === "ArrowLeft") this.set(Math.max(T0, Math.round(this.year) - step));
@@ -239,7 +283,10 @@ export class Timeline {
       else return;
       e.preventDefault();
     });
-    this.playBtn.addEventListener("click", () => this.toggle());
+    this.playBtn.addEventListener("click", () => {
+      if (tryUnlock()) return;
+      this.toggle();
+    });
   }
 
   showTip(year, clientX) {
@@ -338,6 +385,48 @@ export class Timeline {
       this.setIcon(true);
       requestAnimationFrame(step);
     });
+  }
+
+  /**
+   * Semi-transparent clone of the handle: glides toward `year` as a hover preview.
+   * Does not change this.year or fire onChange. Pass null to hide.
+   */
+  previewTo(year) {
+    if (!this.previewEl) return;
+    if (year == null) {
+      if (this.previewTarget == null && !this.previewEl.classList.contains("on")) return;
+      this.previewTarget = null;
+      this.previewAnim++;
+      this.previewEl.classList.remove("on");
+      return;
+    }
+    const target = Math.max(T0, Math.min(T1, year));
+    if (this.previewTarget === target) return;
+
+    const appearing = !this.previewEl.classList.contains("on");
+    const from = appearing ? this.year : (this.previewYear ?? this.year);
+    if (appearing) {
+      this.previewYear = from;
+      this.previewEl.style.left = `${this.x(from)}%`;
+      this.previewLabel.textContent = String(Math.round(from));
+      this.previewEl.classList.add("on");
+    }
+
+    this.previewTarget = target;
+    const start = performance.now();
+    const span = Math.abs(target - from);
+    const ms = Math.min(900, Math.max(320, span * 4));
+    const id = ++this.previewAnim;
+    const step = (now) => {
+      if (this.previewAnim !== id || this.previewTarget !== target) return;
+      const t = clamp01((now - start) / ms);
+      const y = from + (target - from) * ease(t);
+      this.previewYear = y;
+      this.previewEl.style.left = `${this.x(y)}%`;
+      this.previewLabel.textContent = String(Math.round(y));
+      if (t < 1) requestAnimationFrame(step);
+    };
+    requestAnimationFrame(step);
   }
 
   play(from = T0, to = 2023, seconds = 16) {

@@ -23,7 +23,7 @@
 // All motion is rigid camera rotation/scaling about a world point, applied in preRender,
 // so it composes with Cesium's own controls instead of fighting them.
 
-import { VIEWS } from "./views.js?v=20261208m";
+import { VIEWS } from "./views.js?v=20261208p";
 
 const { Cartesian2, Cartesian3, Matrix3, Matrix4, Quaternion, Cartographic, HeadingPitchRange, Ellipsoid } = Cesium;
 const toRad = Cesium.Math.toRadians;
@@ -117,6 +117,7 @@ export class CameraDirector {
     this.panV = new Cartesian3();
     this.userTilted = false; // after a manual tilt, zooming keeps the user's angle
     this.onHeading = () => {};
+    this.enabled = true; // false during onboarding: no user zoom/pan/keys (orbit still ticks)
 
     const ctrl = this.scene.screenSpaceCameraController;
     const T = Cesium.CameraEventType;
@@ -153,6 +154,19 @@ export class CameraDirector {
   }
 
   // ------------------------------------------------------------------ public API
+
+  /** Enable/disable user camera control. Programmatic fly/orbit still work. */
+  setEnabled(on) {
+    this.enabled = !!on;
+    this.scene.screenSpaceCameraController.enableInputs = this.enabled;
+    if (!this.enabled) {
+      this.pending = 0;
+      this.magnet = null;
+      this.spin.h = this.spin.p = 0;
+      this.keys.clear();
+      this.panV = new Cartesian3();
+    }
+  }
 
   /** Cinematic flight to a curated view. */
   flyToView(key) {
@@ -272,6 +286,7 @@ export class CameraDirector {
   }
 
   #onKey(e, down) {
+    if (!this.enabled) return;
     const t = e.target;
     if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.isContentEditable)) return;
     if (t?.closest?.('[role="slider"]')) return; // the timeline uses the arrows itself
@@ -293,6 +308,7 @@ export class CameraDirector {
   }
 
   #onUserGrab() {
+    if (!this.enabled) return;
     // a deliberate drag takes over: stop everything automatic, immediately
     this.#interruptAuto();
     this.pending = 0;
@@ -361,6 +377,10 @@ export class CameraDirector {
   }
 
   #onWheel(e) {
+    if (!this.enabled) {
+      e.preventDefault();
+      return;
+    }
     e.preventDefault();
     if (this.flying) {
       this.camera.cancelFlight();
@@ -505,27 +525,29 @@ export class CameraDirector {
     const cam = this.camera;
 
     // ---- held keys: turn, tilt, zoom, move
-    if (this.keys.size) {
-      const K = this.keys;
-      const sh = this.shiftKeys;
-      const has = (...ks) => ks.some((k) => K.has(k));
-      if (has("q") || (sh && has("ArrowLeft"))) this.spin.h -= KEY_TURN * dt;
-      if (has("e") || (sh && has("ArrowRight"))) this.spin.h += KEY_TURN * dt;
-      if (has("r") || (sh && has("ArrowUp"))) (this.spin.p += KEY_TILT * dt), (this.userTilted = true);
-      if (has("f") || (sh && has("ArrowDown"))) (this.spin.p -= KEY_TILT * dt), (this.userTilted = true);
-      if (has("+", "=") || has("-", "_")) {
-        if (!this.anchor || this.anchorPx) {
-          this.anchor = this.#pickGround(this.#screenCenter());
-          this.anchorPx = null;
+    if (this.enabled) {
+      if (this.keys.size) {
+        const K = this.keys;
+        const sh = this.shiftKeys;
+        const has = (...ks) => ks.some((k) => K.has(k));
+        if (has("q") || (sh && has("ArrowLeft"))) this.spin.h -= KEY_TURN * dt;
+        if (has("e") || (sh && has("ArrowRight"))) this.spin.h += KEY_TURN * dt;
+        if (has("r") || (sh && has("ArrowUp"))) (this.spin.p += KEY_TILT * dt), (this.userTilted = true);
+        if (has("f") || (sh && has("ArrowDown"))) (this.spin.p -= KEY_TILT * dt), (this.userTilted = true);
+        if (has("+", "=") || has("-", "_")) {
+          if (!this.anchor || this.anchorPx) {
+            this.anchor = this.#pickGround(this.#screenCenter());
+            this.anchorPx = null;
+          }
+          this.magnet = null;
+          this.pending = clamp(this.pending + (has("+", "=") ? 1 : -1) * 1.8 * dt, -3, 3);
         }
-        this.magnet = null;
-        this.pending = clamp(this.pending + (has("+", "=") ? 1 : -1) * 1.8 * dt, -3, 3);
       }
+      this.#movePan(dt);
     }
-    this.#movePan(dt);
 
     // ---- eased turn/tilt around the point at the screen centre
-    if (Math.abs(this.spin.h) > 1e-5 || Math.abs(this.spin.p) > 1e-5) {
+    if (this.enabled && (Math.abs(this.spin.h) > 1e-5 || Math.abs(this.spin.p) > 1e-5)) {
       const sp = this.spin;
       if (!sp.pivot || now - sp.at > 350) sp.pivot = this.#pickGround(this.#screenCenter());
       sp.at = now;

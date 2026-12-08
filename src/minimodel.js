@@ -3,11 +3,11 @@
 // The ice is a solid slab on a flat base, shaped like the glacier's GLAMOS outline and as
 // thick as its mean ice thickness in the year shown, so the only height in the model is
 // ice: it visibly sinks and rises with the timeline. Thickness is drawn much taller than
-// the width (so a change of a few tens of metres reads), with the factor stated under it,
-// and a gauge beside it on the same scale. Sideways the slab shrinks and grows: between two
-// inventories the outline morphs steadily from one surveyed edge to the next, as the ice
-// does on the map; at an inventory year it is exactly that inventory's outline. Dashed: the
-// 1850 ice (outline and thickness). Faint lines on the sides every 50 m of ice.
+// the width (so a change of a few tens of metres reads). Below: a gauge and caption on the
+// same scale, and a key for the dashed 1850 surface. Sideways the slab shrinks and grows:
+// between two inventories the outline morphs steadily from one surveyed edge to the next,
+// as the ice does on the map; at an inventory year it is exactly that inventory's outline.
+// Dashed: the 1850 ice (outline and thickness).
 // Drawn on a 2D canvas (orthographic, painter's order); it turns slowly by itself and can
 // be turned by dragging.
 
@@ -15,7 +15,9 @@ const TILT = 0.5; // view elevation (radians)
 const NP = 240; // points per outline after resampling (same for every year → morphable)
 const W = 440;
 const H = 300;
-const LAYER = 50; // m of ice between the lines on the sides
+const ICE = "rgba(191, 225, 226, 0.3)"; // #BFE1E2 at 30%
+const BLUEPRINT = "rgba(36, 52, 68, 0.55)"; // dark desaturated blue under the slab
+const GHOST = "rgba(220, 225, 228, 0.9)"; // light gray dashed 1850 surface
 
 /** outline (Cartographic[]) → NP points {x, y, z} in local metres, evenly spaced, smoothed */
 function resample(c, lon0, lat0) {
@@ -92,14 +94,34 @@ export function createMiniModel(host) {
   box.hidden = true;
   box.innerHTML = `
     <canvas class="mini-canvas" aria-label="3D model of the glacier's ice"></canvas>
-    <div class="mini-num"><b></b><span></span></div>
-    <div class="mini-key"><i class="k-ghost"></i>1850 ice surface · <span class="mini-scale"></span></div>`;
+    <div class="mini-meta">
+      <div class="mini-readout">
+        <div class="mini-gauge" aria-hidden="true">
+          <span class="mini-gauge-hi">0</span>
+          <div class="mini-gauge-rail">
+            <div class="mini-gauge-fill"></div>
+            <i class="mini-gauge-ghost"></i>
+            <i class="mini-gauge-base"></i>
+          </div>
+          <span class="mini-gauge-lo">0</span>
+        </div>
+        <div class="mini-num-col">
+          <div class="mini-num-pad mini-num-pad--top"></div>
+          <div class="mini-num"><i class="mini-num-lead" aria-hidden="true"></i><b></b><span>MEAN ELEVATION CHANGE</span></div>
+          <div class="mini-num-pad mini-num-pad--bot"></div>
+        </div>
+      </div>
+      <div class="mini-key"><i class="k-ghost"></i>Ice surface from 1850</div>
+    </div>`;
   host.appendChild(box);
   const cv = box.querySelector("canvas");
   const g = cv.getContext("2d");
   const numEl = box.querySelector(".mini-num b");
-  const capEl = box.querySelector(".mini-num span");
-  const scaleEl = box.querySelector(".mini-scale");
+  const gaugeHi = box.querySelector(".mini-gauge-hi");
+  const gaugeFill = box.querySelector(".mini-gauge-fill");
+  const gaugeGhost = box.querySelector(".mini-gauge-ghost");
+  const padTop = box.querySelector(".mini-num-pad--top");
+  const padBot = box.querySelector(".mini-num-pad--bot");
   const dpr = Math.min(2, window.devicePixelRatio || 1);
   cv.width = W * dpr;
   cv.height = H * dpr;
@@ -121,8 +143,23 @@ export function createMiniModel(host) {
     if (!dragging && t > idleUntil) angle += dt * 0.22;
     // the thickness eases to its new value, so every change is seen as a movement
     m.hShown += (m.h - m.hShown) * Math.min(1, dt * 7);
+    syncCaption();
     draw();
     raf = requestAnimationFrame(frame);
+  }
+
+  /** gauge + caption track the eased thickness; caption sits at the fill's top */
+  function syncCaption() {
+    const top = Math.max(m.h0, m.hShown, 1);
+    const frac = Math.min(1, Math.max(0, m.hShown / top));
+    const ghost = Math.min(1, Math.max(0, m.h0 / top));
+    gaugeHi.textContent = `${Math.round(top)}`;
+    gaugeFill.style.height = `${frac * 100}%`;
+    gaugeGhost.style.bottom = `${ghost * 100}%`;
+    padTop.style.flexGrow = String(1 - frac);
+    padBot.style.flexGrow = String(frac);
+    // remaining mean ice thickness vs 1850 — same quantity the slab height shows
+    numEl.textContent = `${Math.round(m.hShown)}m`;
   }
   const start = () => {
     if (!raf) {
@@ -189,7 +226,7 @@ export function createMiniModel(host) {
     // the ground the 1850 ice covered
     if (ghost) {
       path(ghost.map((p) => project(p, 0)));
-      g.fillStyle = "rgba(200, 84, 42, 0.28)";
+      g.fillStyle = BLUEPRINT;
       g.fill();
     }
     const pts = outlineNow();
@@ -214,20 +251,14 @@ export function createMiniModel(host) {
         const mx = (pts[i].x + pts[j].x) / 2 - sa * m.step;
         const my = (pts[i].y + pts[j].y) / 2 - ca * m.step;
         if (nx * sa + ny * ca < 0 && !inside(pts, mx, my)) {
-          const lit = 0.35 + 0.65 * Math.max(0, nx * 0.6 + ny * -0.8); // light from the south-east
-          front.push({ i, j, depth: (base[i][2] + base[j][2]) / 2, lit });
+          front.push({ i, j, depth: (base[i][2] + base[j][2]) / 2 });
         }
       }
       // the top first (the near sides are drawn over its front edge), then the sides, far first
       path(top);
-      const grd = g.createLinearGradient(0, H * 0.15, 0, H * 0.85);
-      grd.addColorStop(0, "#e3f1fa");
-      grd.addColorStop(1, "#a7c8dd");
-      g.fillStyle = grd;
+      g.fillStyle = ICE;
       g.fill();
       front.sort((a, b) => b.depth - a.depth);
-      const layers = [];
-      for (let l = LAYER; l < m.hShown; l += LAYER) layers.push(l * m.k);
       for (const q of front) {
         const a = base[q.i];
         const b = base[q.j];
@@ -239,80 +270,19 @@ export function createMiniModel(host) {
         g.lineTo(c[0], c[1]);
         g.lineTo(d[0], d[1]);
         g.closePath();
-        const r = Math.round(45 + 85 * q.lit);
-        const col = `rgb(${r}, ${r + 45}, ${Math.min(255, r + 85)})`;
-        g.fillStyle = col;
-        g.strokeStyle = col; // closes the hairline gaps between neighbouring faces
-        g.lineWidth = 0.8;
+        g.fillStyle = ICE;
         g.fill();
-        g.stroke();
-        // layers of ice: one faint line every 50 m
-        g.strokeStyle = "rgba(225, 242, 252, 0.35)";
-        g.lineWidth = 0.7;
-        for (const z of layers) {
-          const u = project(pts[q.i], z);
-          const v = project(pts[q.j], z);
-          g.beginPath();
-          g.moveTo(u[0], u[1]);
-          g.lineTo(v[0], v[1]);
-          g.stroke();
-        }
       }
-      path(top);
-      g.strokeStyle = "rgba(255, 255, 255, 0.9)";
-      g.lineWidth = 1;
-      g.stroke();
     }
     // the 1850 ice surface, dashed, on the 1850 edge
     if (ghost && m.h0 > 0) {
       path(ghost.map((p) => project(p, m.h0 * m.k)));
       g.setLineDash([4, 3]);
-      g.strokeStyle = "rgba(255, 176, 103, 0.95)";
+      g.strokeStyle = GHOST;
       g.lineWidth = 1.3;
       g.stroke();
       g.setLineDash([]);
     }
-    gauge();
-  }
-
-  /** a ruler beside the model, on the model's vertical scale: 0 … the 1850 thickness */
-  function gauge() {
-    const px = m.k * m.s * Math.cos(TILT); // screen px per metre of ice
-    const x = W - 34;
-    const y0 = H - 22;
-    const top = Math.max(m.h0, m.hShown);
-    g.fillStyle = "rgba(255, 255, 255, 0.12)";
-    g.fillRect(x - 5, y0 - top * px, 10, top * px);
-    const grd = g.createLinearGradient(0, y0 - m.hShown * px, 0, y0);
-    grd.addColorStop(0, "#e3f1fa");
-    grd.addColorStop(1, "#7fb3d6");
-    g.fillStyle = grd;
-    g.fillRect(x - 5, y0 - m.hShown * px, 10, m.hShown * px);
-    g.font = '600 10px "GhostsGrotesk", system-ui, sans-serif';
-    g.textBaseline = "middle";
-    g.textAlign = "left";
-    const step = top * px > 140 ? LAYER : 100;
-    for (let v = 0; v <= top + 0.1; v += step) {
-      const y = y0 - v * px;
-      g.fillStyle = "rgba(255, 255, 255, 0.75)";
-      g.fillRect(x + 5, y - 0.5, 5, 1);
-      g.fillText(`${v}`, x + 12, y);
-    }
-    // the 1850 level, dashed, and the level now
-    const y1850 = y0 - m.h0 * px;
-    g.setLineDash([3, 2]);
-    g.strokeStyle = "rgba(255, 176, 103, 0.95)";
-    g.beginPath();
-    g.moveTo(x - 9, y1850);
-    g.lineTo(x + 9, y1850);
-    g.stroke();
-    g.setLineDash([]);
-    const yNow = y0 - m.hShown * px;
-    g.fillStyle = "#ffffff";
-    g.fillRect(x - 10, yNow - 1, 20, 2);
-    g.textAlign = "right";
-    g.font = '750 12px "GhostsGrotesk", system-ui, sans-serif';
-    g.fillText(`${Math.round(m.hShown)} m`, x - 13, yNow);
   }
 
   return {
@@ -348,13 +318,11 @@ export function createMiniModel(host) {
         const hTop = Math.max(h0, 1);
         model.k = (0.4 * R) / hTop;
         model.step = R * 0.03;
-        const plotW = W - 70; // room for the gauge on the right
-        model.s = Math.min((plotW * 0.9) / (2 * R), (H * 0.92) / (2 * R * Math.sin(TILT) + hTop * model.k * Math.cos(TILT)));
-        model.cx = plotW / 2;
+        model.s = Math.min((W * 0.9) / (2 * R), (H * 0.92) / (2 * R * Math.sin(TILT) + hTop * model.k * Math.cos(TILT)));
+        model.cx = W / 2;
         model.cy = H / 2 + (hTop * model.k * Math.cos(TILT) * model.s) / 2;
-        // true ratio of drawn thickness to drawn width
-        scaleEl.textContent = `ice thickness drawn ×${Math.round(model.k)} taller`;
         model.hShown = model.h;
+        syncCaption();
         box.hidden = false;
         start();
       });
@@ -365,8 +333,6 @@ export function createMiniModel(host) {
       m.y = y;
       m.h = h;
       m.band = band;
-      numEl.textContent = `${Math.round(h)} m`;
-      capEl.textContent = `mean ice thickness · ${Math.round(band != null ? m.ys[band] : y)}`;
     },
     hide() {
       m = null;

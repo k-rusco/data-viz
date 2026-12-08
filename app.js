@@ -1,12 +1,13 @@
 /* global Cesium */
-import { SWISS_RECT_DEG, addRetreatLayers, ERA_COLORS, ICE_OPACITY } from "./src/raster.js?v=20261208m";
-import { addRetreat } from "./src/retreat.js?v=20261208m";
-import { createFocus } from "./src/focus.js?v=20261208m";
-import { createLandText } from "./src/landtext.js?v=20261208m";
-import { Timeline } from "./src/timeline.js?v=20261208m";
-import { VIEWS, setView, viewKeyForSgi } from "./src/views.js?v=20261208m";
-import { CameraDirector } from "./src/camera.js?v=20261208m";
-import { displayName } from "./src/names.js?v=20261208m";
+import { SWISS_RECT_DEG, addRetreatLayers, ERA_COLORS, ICE_OPACITY } from "./src/raster.js?v=20261208p";
+import { addRetreat } from "./src/retreat.js?v=20261208p";
+import { createFocus } from "./src/focus.js?v=20261208r";
+import { createLandText } from "./src/landtext.js?v=20261208p";
+import { Timeline } from "./src/timeline.js?v=20261208u";
+import { VIEWS, setView, viewKeyForSgi } from "./src/views.js?v=20261208p";
+import { CameraDirector } from "./src/camera.js?v=20261208u";
+import { displayName } from "./src/names.js?v=20261208p";
+import { Onboarding } from "./src/story.js?v=20261208v";
 
 const EPOCH_YEARS = [1850, 1931, 1973, 2010, 2016, 2023];
 const FOCUS_MAX_HEIGHT = 75000; // above this the view is regional/national: no single-glacier focus
@@ -317,6 +318,7 @@ async function main() {
     };
     orbitBtn.addEventListener("pointerdown", (e) => {
       e.preventDefault();
+      if (!director.enabled) return;
       endPress();
       if (director.orbitOn) {
         director.toggleOrbit(false);
@@ -379,8 +381,13 @@ async function main() {
   // the glacier at the centre of the view becomes the focus whenever the camera settles.
   let focusLocked = false;
   const nameEl = document.getElementById("roName"); // h3 above the big year
-  const showName = (sgi) => {
-    const name = sgi ? bySgi.get(sgi)?.short ?? TAG_LABELS[viewKeyForSgi(sgi)] ?? "" : "";
+  // Names for glaciers too small to be in glacier-labels.geojson (learned on pick/band).
+  const focusNames = new Map();
+  const showName = (sgi, hint) => {
+    if (sgi && hint) focusNames.set(String(sgi), displayName(hint));
+    const name = sgi
+      ? bySgi.get(sgi)?.short ?? TAG_LABELS[viewKeyForSgi(sgi)] ?? focusNames.get(String(sgi)) ?? ""
+      : "";
     nameEl.textContent = name;
     nameEl.hidden = !name;
   };
@@ -388,19 +395,22 @@ async function main() {
   // label would sit on the ruler and the wall
   const labelOf = (sgi) =>
     sgi ? labelsDs.entities.values.find((e) => String(e.properties?.sgi_id?.getValue?.()) === sgi) : null;
-  const applyFocus = (sgi) => {
+  const applyFocus = (sgi, hint) => {
     const prev = focus.sgi;
-    if (prev === sgi) return;
+    if (prev === sgi) {
+      if (sgi && hint) showName(sgi, hint);
+      return;
+    }
     const was = labelOf(prev);
     if (was?.label) was.show = true;
     focus.focus(sgi);
     const now = labelOf(sgi);
     if (now) now.show = false;
-    showName(sgi);
+    showName(sgi, hint);
   };
-  const setFocus = (sgi, lock = true) => {
+  const setFocus = (sgi, lock = true, hint) => {
     focusLocked = lock && !!sgi;
-    applyFocus(sgi);
+    applyFocus(sgi, hint);
   };
   const unlock = () => (focusLocked = false);
   viewer.scene.canvas.addEventListener("pointerdown", unlock);
@@ -436,7 +446,7 @@ async function main() {
     const props = await glacierAt(new Cesium.Cartesian2(c.clientWidth / 2, c.clientHeight / 2));
     if (focusLocked) return;
     if (props && props.area_km2 >= 0.5) {
-      applyFocus(props.sgi_id);
+      applyFocus(props.sgi_id, props.name);
       markView(viewKeyForSgi(props.sgi_id));
       syncSearchField(props.sgi_id);
     }
@@ -502,7 +512,7 @@ async function main() {
     }
     if (document.activeElement === searchInput) return;
     const g = bySgi.get(sgi);
-    searchInput.value = g?.short ?? TAG_LABELS[key] ?? "";
+    searchInput.value = g?.short ?? TAG_LABELS[key] ?? focusNames.get(String(sgi)) ?? "";
   };
 
   const tagsEl = document.querySelector(".places-tags");
@@ -670,26 +680,28 @@ async function main() {
     if (!ll) return;
     const props = await retreatLayers.pick(ll[0], ll[1]);
     if (props) {
-      setFocus(props.sgi_id);
+      setFocus(props.sgi_id, true, props.name);
       focus.selectBand(null);
       markView(viewKeyForSgi(props.sgi_id));
       syncSearchField(props.sgi_id);
       return;
     }
-    // a click on uncovered land: jump straight to the year of that band's ice edge (its
-    // outer border, e.g. 1931): the map then shows the 1931 inventory outline, the wall
-    // stands on the 1931 edge, and every number is the 1931 one. The glacier that left
-    // the land is selected.
+    // a click on uncovered land: glide to the year of that band's ice edge (its outer
+    // border, e.g. 1931). Same easing as the timeline ticks, duration scaled by how far
+    // the year has to travel so short hops stay snappy and long jumps don't rush.
     const b = await retreatLayers.bandAt(ll[0], ll[1]);
     const k = b.v - 1;
     if (!(k >= 0 && k <= 4)) return focus.selectBand(null);
     if (b.sgi && b.sgi !== focus.sgi) {
-      setFocus(b.sgi);
+      setFocus(b.sgi, true, b.name);
       markView(viewKeyForSgi(b.sgi));
       syncSearchField(b.sgi);
     }
-    timeline.stop();
-    timeline.set(EPOCH_YEARS[k]);
+    const target = EPOCH_YEARS[k];
+    const span = Math.abs(timeline.year - target);
+    if (span < 0.5) return;
+    timeline.previewTo(null);
+    timeline.animateTo(target, Math.min(2.2, Math.max(0.9, span / 90)));
   }, Cesium.ScreenSpaceEventType.LEFT_CLICK);
 
   // ---------- hover: show what a click would do ----------
@@ -750,6 +762,7 @@ async function main() {
     setTip(null);
     showGlacierOutline(null);
     focus.hoverBand(null);
+    timeline.previewTo(null);
   };
   const runHover = async (x, y) => {
     hoverBusy = true;
@@ -759,6 +772,7 @@ async function main() {
       const props = await retreatLayers.pick(ll[0], ll[1]);
       if (props) {
         focus.hoverBand(null);
+        timeline.previewTo(null);
         if (props.sgi_id === focus.sgi) {
           showGlacierOutline(null);
           return setTip(`<b>${props.name || "This glacier"}</b><span>selected · double-click to fly in</span>`, "#8fe3ff", x, y);
@@ -771,11 +785,13 @@ async function main() {
       const b = await retreatLayers.bandAt(ll[0], ll[1]);
       const k = b.v - 1;
       if (k >= 0 && k <= 4 && Math.abs(timeline.year - EPOCH_YEARS[k]) > 0.5) {
-        const period = `${EPOCH_YEARS[k]}–${EPOCH_YEARS[k + 1]}`;
+        const target = EPOCH_YEARS[k];
+        const period = `${target}–${EPOCH_YEARS[k + 1]}`;
+        timeline.previewTo(target);
         if (b.sgi && b.sgi === focus.sgi) {
           focus.hoverBand(k);
           return setTip(
-            `<b>Ice edge of ${EPOCH_YEARS[k]}</b><span>melted ${period} · click to jump to ${EPOCH_YEARS[k]}</span>`,
+            `<b>Ice edge of ${target}</b><span>melted ${period} · click to go to ${target}</span>`,
             ERA_COLORS[k],
             x,
             y
@@ -784,14 +800,14 @@ async function main() {
         focus.hoverBand(null);
         if (b.sgi) {
           return setTip(
-            `<b>Land left by ${(b.name || "a glacier").split(" / ")[0]}</b><span>ice edge of ${EPOCH_YEARS[k]} · click to jump to ${EPOCH_YEARS[k]}</span>`,
+            `<b>Land left by ${(b.name || "a glacier").split(" / ")[0]}</b><span>ice edge of ${target} · click to go to ${target}</span>`,
             ERA_COLORS[k],
             x,
             y
           );
         }
         // no glacier is left in this 1850 ice area: nothing to select, but worth saying
-        return setTip(`<b>Ice gone</b><span>this glacier has disappeared · click to jump to ${EPOCH_YEARS[k]}</span>`, ERA_COLORS[k], x, y);
+        return setTip(`<b>Ice gone</b><span>this glacier has disappeared · click to go to ${target}</span>`, ERA_COLORS[k], x, y);
       }
       clearHover();
     } finally {
@@ -830,7 +846,7 @@ async function main() {
     syncSearchField(props.sgi_id, key);
     if (key) director.flyToView(key);
     else director.frameGlacier(props);
-    setFocus(props.sgi_id);
+    setFocus(props.sgi_id, true, props.name);
   }, Cesium.ScreenSpaceEventType.LEFT_DOUBLE_CLICK);
   window.addEventListener("keydown", (e) => {
     if (e.key === "Escape") {
@@ -840,7 +856,9 @@ async function main() {
       }
       if (!panel.hidden) setPanel(false);
     }
-    if ((e.key === "o" || e.key === "O") && !e.metaKey && !e.ctrlKey && e.target === document.body) director.toggleOrbit();
+    if ((e.key === "o" || e.key === "O") && !e.metaKey && !e.ctrlKey && e.target === document.body && director.enabled) {
+      director.toggleOrbit();
+    }
   });
   // clicking outside the panel closes it
   document.addEventListener("pointerdown", (e) => {
@@ -858,12 +876,43 @@ async function main() {
   // ?debug in the URL exposes the app's pieces for testing in the console
   if (new URLSearchParams(location.search).has("debug")) window.__app = { viewer, timeline, focus, retreatLayers, director, setView };
   document.getElementById("loading").classList.add("done");
-  const hint = document.getElementById("hint");
-  const hideHint = () => hint.classList.add("gone");
-  setTimeout(hideHint, 9000);
-  viewer.scene.canvas.addEventListener("wheel", hideHint, { once: true, passive: true });
 
-  window.__glaciers = { viewer, timeline, director, focus, setFocus, retreatLayers, VIEWS };
+  const hint = document.getElementById("hint");
+  const armHint = () => {
+    const hideHint = () => hint.classList.add("gone");
+    setTimeout(hideHint, 9000);
+    viewer.scene.canvas.addEventListener("wheel", hideHint, { once: true, passive: true });
+  };
+
+  const onboarding = new Onboarding({
+    viewer,
+    director,
+    timeline,
+    stats,
+    thickness,
+    setView: (key) => setView(viewer, key),
+    markView,
+    setFocus,
+    syncSearchField,
+    onDone: () => {
+      document.body.classList.remove("onboarding");
+      delete document.body.dataset.ob;
+      armHint();
+    },
+  });
+  // ?skipob jumps straight into the map (useful while iterating on the scene)
+  if (new URLSearchParams(location.search).has("skipob")) {
+    document.body.classList.remove("onboarding");
+    delete document.body.dataset.ob;
+    document.getElementById("onboarding").hidden = true;
+    director.setEnabled(true);
+    timeline.setInputLocked(false);
+    armHint();
+  } else {
+    onboarding.start();
+  }
+
+  window.__glaciers = { viewer, timeline, director, focus, setFocus, retreatLayers, VIEWS, onboarding };
 }
 
 main().catch((err) => {

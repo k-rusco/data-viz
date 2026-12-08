@@ -8,7 +8,7 @@
 // glacier gets its today's-front label (its retreat figure is lettered on the valley
 // floor by src/focus.js); other glaciers in view show a compact figure. Nothing draws
 // at country scale.
-import { ERA_COLORS, ICE_COLOR } from "./raster.js?v=20261208m";
+import { ERA_COLORS, ICE_COLOR } from "./raster.js?v=20261208p";
 
 const SHOW = new Cesium.DistanceDisplayCondition(0, 95000);
 const NEAR = new Cesium.DistanceDisplayCondition(0, 60000);
@@ -49,12 +49,9 @@ export function addRetreat(viewer, termini, stats, epochYears) {
     g.pts.sort((a, b) => a.year - b.year);
     const positions = g.pts.map((p) => Cesium.Cartesian3.fromDegrees(p.lon, p.lat));
 
-    // the ruler: dark casing + light core so it reads on ember, ice and rock alike
+    // the ruler: a single white line on the valley floor
     ds.entities.add({
-      polyline: { positions, clampToGround: true, width: 7, material: C("#0b0c0e", 0.55), distanceDisplayCondition: SHOW },
-    });
-    ds.entities.add({
-      polyline: { positions, clampToGround: true, width: 2.5, material: C("#fff1e2", 0.95), distanceDisplayCondition: SHOW },
+      polyline: { positions, clampToGround: true, width: 4.5, material: C("#ffffff", 0.95), distanceDisplayCondition: SHOW },
     });
 
     // ticks at each inventory front, coloured by the era ramp (2023 = today's ice)

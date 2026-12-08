@@ -3,22 +3,61 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Ghosts of Ice</title>
+    <title>TopoGletscher</title>
     <meta name="description" content="Swiss glacier retreat 1850–2023 on 3D terrain — GLAMOS inventories, length change, mass balance and volume change." />
     <script src="https://cesium.com/downloads/cesiumjs/releases/1.125/Build/Cesium/Cesium.js"></script>
     <link href="https://cesium.com/downloads/cesiumjs/releases/1.125/Build/Cesium/Widgets/widgets.css" rel="stylesheet" />
     <link rel="preload" href="./public/fonts/MonumentGrotesk-Regular.ttf" as="font" type="font/ttf" crossorigin />
     <link rel="preload" href="./public/fonts/MonumentGrotesk-Bold.ttf" as="font" type="font/ttf" crossorigin />
     <link rel="preload" href="./public/fonts/MonumentExtended-Ultrabold.otf" as="font" type="font/otf" crossorigin />
-    <link rel="stylesheet" href="styles.css?v=20261208m" />
+    <link rel="stylesheet" href="styles.css?v=20261208x" />
   </head>
-  <body>
+  <body class="onboarding" data-ob="0">
     <div id="cesiumContainer"></div>
     <div class="vignette" aria-hidden="true"></div>
 
     <!-- Title: typography floating over the scene -->
     <header class="title">
     </header>
+
+    <!-- First-run onboarding: reveals the UI step by step -->
+    <div id="onboarding" class="onboarding-root" data-phase="0" role="dialog" aria-modal="true" aria-labelledby="obBrand" aria-hidden="false">
+      <button type="button" id="obSkip" class="ob-skip">Skip</button>
+
+      <div class="ob-stage">
+        <section class="ob-phase" data-phase="1">
+          <h1 id="obBrand" class="ob-brand">TopoGletscher</h1>
+          <p class="ob-body">Swiss Glaciers are losing mass at a staggering speed, and the melting only seems to have accelerated in the last couple of decades.</p>
+        </section>
+
+        <section class="ob-phase" data-phase="2">
+          <h1 class="ob-stat" id="obLostKm2">— km²</h1>
+          <h2 class="ob-sub">Is the quantity of ice lost since 1850</h2>
+          <p class="ob-body" id="obOverviewBody">Throughout the last 2 centuries and a half, Swiss glaciers have lost more than 50% of their overall surface and mass, more so ever since the 80’s.</p>
+        </section>
+
+        <section class="ob-phase" data-phase="3">
+          <p class="ob-body ob-lead" id="obAletsch"></p>
+        </section>
+
+        <section class="ob-phase" data-phase="4">
+          <h2 class="ob-sub">You can search any specific glacier you like, look at the most important ones or roam freely.</h2>
+          <a href="#roam" id="obRoam" class="ob-roam" hidden>→ How do I roam freely?</a>
+        </section>
+
+        <section class="ob-phase" data-phase="5">
+          <h1 class="ob-nav-title">Navigate around</h1>
+          <ul class="ob-keys">
+            <li><b>Scroll</b> to zoom</li>
+            <li><b>Right-drag</b> or <b>Shift+drag</b> to rotate &amp; tilt</li>
+            <li><b>Arrow keys</b> to move</li>
+            <li><b>O</b> to orbit</li>
+          </ul>
+        </section>
+      </div>
+
+      <p class="ob-prompt" id="obPrompt" aria-live="polite"></p>
+    </div>
 
     <!-- Kinetic readout, driven by the timeline -->
     <section class="readout" aria-live="polite">
@@ -111,6 +150,7 @@
         <div class="eras" id="eras"></div>
         <div class="ticks" id="ticks"></div>
         <div class="cursor" id="cursor"><span id="cursorLabel">1850</span></div>
+        <div class="cursor cursor-preview" id="cursorPreview" aria-hidden="true"><span id="cursorPreviewLabel"></span></div>
         <div class="tip hidden" id="tip"></div>
       </div>
     </footer>
@@ -128,6 +168,6 @@
       <p>Thawing the Alps…</p>
     </div>
 
-    <script src="app.js?v=20261208m" type="module"></script>
+    <script src="app.js?v=20261208v" type="module"></script>
   </body>
 </html>

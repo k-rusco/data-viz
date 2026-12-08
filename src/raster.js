@@ -17,9 +17,8 @@ const MAX_LEVEL = 15; // ≈ 2.4 m/px: band edges stay crisp up close (Cesium pi
 const CACHE_TILES = 500; // × 128 KB (index + melt order) ≈ 64 MB
 const MAX_IN_FLIGHT = 24;
 
-// Land uncovered in each interval: an ORDINAL green ramp, oldest → newest,
-// newest lightest (recent loss is the news).
-export const ERA_COLORS = ["#4D6707", "#769E09", "#ADC944", "#DFE35F", "#FFF7C2"];
+// Land uncovered in each interval: ordinal ramp oldest → newest (1850 → 2023).
+export const ERA_COLORS = ["#761212", "#E71313", "#EB7535", "#E99957", "#F0CA42"];
 export const ICE_COLOR = "#e3e5e8"; // light gray-white (today's ice)
 export const ICE_GLOW = "#f3f4f6"; // highlights on the ice
 
@@ -41,7 +40,7 @@ class TileIndexService {
       return r.arrayBuffer();
     });
     for (let i = 0; i < n; i++) {
-      const w = new Worker(new URL("./raster-worker.js?v=20261208m", import.meta.url));
+      const w = new Worker(new URL("./raster-worker.js?v=20261208p", import.meta.url));
       w.onmessage = (ev) => {
         const m = ev.data;
         if (m.type === "bandAt") {

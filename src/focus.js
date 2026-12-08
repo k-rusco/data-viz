@@ -12,14 +12,17 @@
 //      in each era's patch: "MELTED 1850–1931", so the map is its own legend
 //
 // Everything else stays context (no labels, no walls), so the scene never clutters.
-import { ICE_COLOR, ICE_GLOW, ERA_COLORS } from "./raster.js?v=20261208m";
-import { createMiniModel } from "./minimodel.js?v=20261208m";
+import { ICE_COLOR, ICE_GLOW, ERA_COLORS } from "./raster.js?v=20261208p";
+import { createMiniModel } from "./minimodel.js?v=20261208r";
 
 const RISE_MS = 1500;
 // The wall marks the selected glacier's ice edge (a selection outline). Its height is the
 // mean ice thickness drawn WALL_GAIN× taller (on the terrain's own exaggeration): mid
 // height, readable without hiding the glacier; it sinks as the ice thins.
 const WALL_GAIN = 3;
+// Hover preview: a shorter, light-gray wall on the era edge under the pointer
+const PREVIEW_FRAC = 0.45;
+const PREVIEW_RISE_MS = 420;
 const easeOutCubic = (t) => 1 - (1 - t) ** 3;
 const C = (css, a = 1) => Cesium.Color.fromCssColorString(css).withAlpha(a);
 
@@ -137,12 +140,15 @@ export function createFocus(viewer, { thinGeo, thickness, outline, eraSpots, pas
 
   // the small 3D model of the selected glacier's ice, in the corner
   const mini = createMiniModel(document.body);
+  // past ice edges: hovered/selected band (also drives the gray preview wall)
+  let hover = null;
 
   function clear() {
     mini.hide();
     ds.entities.removeAll();
     prims.removeAll();
     landText.clear();
+    hover = null;
     scene = null;
   }
 
@@ -174,10 +180,11 @@ export function createFocus(viewer, { thinGeo, thickness, outline, eraSpots, pas
     }
     if (sc.basin) sc.basin.text.setLines(basinLines(sc.basin, y));
     styleEdges();
+    // if the selection wall has moved onto the hovered edge, drop the gray preview
+    const mainK = band != null ? band : inventoryAt(y);
+    if (hover != null && hover === mainK) sc.thick?.preview?.setHover(null);
   }
 
-  // past ice edges: visible once their band exists; the hovered/selected one is bold
-  let hover = null;
   function styleEdges() {
     const sc = scene;
     if (!sc) return;
@@ -431,6 +438,8 @@ export function createFocus(viewer, { thinGeo, thickness, outline, eraSpots, pas
         // the wall is built as tall as the thickest the glacier has been (1850)
         const maxH = Math.max(...epochYears.map((yy) => thicknessAt(t, yy)), t.h);
         t.wall = buildWall(outlineFor, WALL_GAIN, ex, my, maxH);
+        // shorter gray twin: rises on the era edge under the pointer as a click preview
+        t.preview = buildPreviewWall(outlineFor, WALL_GAIN * PREVIEW_FRAC, ex, my, maxH);
       }
     } else {
       // not in the thickness survey: the ice's size today, painted on it
@@ -582,6 +591,116 @@ export function createFocus(viewer, { thinGeo, thickness, outline, eraSpots, pas
     };
   }
 
+  /**
+   * Hover preview of an uncovered-land era edge: same footprint as the glass wall would
+   * take there, but shorter and light gray, so it reads as a hint rather than a selection.
+   */
+  function buildPreviewWall(outlineFor, drawn, ex, my, maxH) {
+    const st = { rise: 0, target: 0, share: 0, k: -1, c: null, builtFor: null, wall: null, mat: null, anim: 0 };
+    const cache = new Map();
+    const span = drawn * maxH * ex * 1.02 + 1;
+    const depth = 4;
+
+    function build() {
+      if (st.wall) prims.remove(st.wall);
+      st.wall = st.mat = null;
+      st.builtFor = st.c;
+      const c = st.c;
+      if (!c) return;
+      st.mat = new Cesium.Material({
+        fabric: {
+          type: "IceWallPreview",
+          uniforms: { level: 0, depth, span },
+          source: `czm_material czm_getMaterial(czm_materialInput mi) {
+            czm_material m = czm_getDefaultMaterial(mi);
+            float h = mi.st.t * (depth + span) - depth;
+            if (h > level) discard;
+            float v = (level - h) / max(level, 1.0);
+            float a = v < 0.12 ? mix(0.38, 0.16, v / 0.12)
+                    : v < 0.55 ? mix(0.16, 0.07, (v - 0.12) / 0.43)
+                    : mix(0.07, 0.03, clamp((v - 0.55) / 0.45, 0.0, 1.0));
+            vec3 hi = vec3(0.86, 0.87, 0.88), lo = vec3(0.62, 0.64, 0.66);
+            m.diffuse = mix(hi, lo, clamp(v, 0.0, 1.0));
+            m.alpha = a;
+            return m;
+          }`,
+        },
+        translucent: true,
+      });
+      st.wall = prims.add(
+        new Cesium.Primitive({
+          geometryInstances: new Cesium.GeometryInstance({
+            geometry: new Cesium.WallGeometry({
+              positions: c.map((q) => Cesium.Cartesian3.fromRadians(q.longitude, q.latitude, 0)),
+              minimumHeights: c.map((q) => q.height * ex - depth),
+              maximumHeights: c.map((q) => q.height * ex + span),
+              vertexFormat: Cesium.MaterialAppearance.MaterialSupport.TEXTURED.vertexFormat,
+            }),
+          }),
+          appearance: new Cesium.MaterialAppearance({
+            material: st.mat,
+            materialSupport: Cesium.MaterialAppearance.MaterialSupport.TEXTURED,
+            translucent: true,
+            faceForward: true,
+            closed: false,
+            flat: true,
+          }),
+          asynchronous: false,
+        })
+      );
+    }
+
+    const draw = () => {
+      if (my !== token) return;
+      if (st.c !== st.builtFor) build();
+      const on = !!st.c && st.rise * st.share >= 0.004;
+      if (st.wall) {
+        st.wall.show = on;
+        if (on) st.mat.uniforms.level = drawn * st.rise * st.share * ex;
+      }
+    };
+
+    const animate = (to) => {
+      st.target = to;
+      const from = st.rise;
+      const t0 = performance.now();
+      const id = ++st.anim;
+      const step = (now) => {
+        if (my !== token || st.anim !== id) return;
+        const t = clamp01((now - t0) / PREVIEW_RISE_MS);
+        st.rise = from + (to - from) * easeOutCubic(t);
+        draw();
+        if (t < 1) requestAnimationFrame(step);
+      };
+      requestAnimationFrame(step);
+    };
+
+    return {
+      setHover(k, share = 0) {
+        if (k == null) {
+          if (st.k < 0 && st.target === 0) return;
+          st.k = -1;
+          animate(0);
+          return;
+        }
+        st.share = share;
+        if (k !== st.k) {
+          st.k = k;
+          st.c = null; // drop the previous era's footprint until the new one is ready
+          draw();
+          if (!cache.has(k)) cache.set(k, outlineFor(k));
+          cache.get(k).then((c) => {
+            if (my !== token || st.k !== k) return;
+            if (!c) cache.delete(k);
+            st.c = c;
+            draw();
+          });
+        }
+        animate(1);
+      },
+    };
+  }
+
   return {
     get sgi() {
       return current;
@@ -602,11 +721,17 @@ export function createFocus(viewer, { thinGeo, thickness, outline, eraSpots, pas
       applyYear();
     },
     /** show the wall for uncovered-land era k (its outer border, its period's thinning) */
-    /** pointer over uncovered-land band k (or null): its edge line goes bold */
+    /** pointer over uncovered-land band k (or null): edge goes bold + gray preview wall rises */
     hoverBand(k) {
       if (hover === k) return;
       hover = k;
       styleEdges();
+      const t = scene?.thick;
+      if (!t?.preview) return;
+      // no preview on the edge the selection wall already occupies
+      const mainK = band != null ? band : inventoryAt(year);
+      if (k == null || k === mainK) t.preview.setHover(null);
+      else t.preview.setHover(k, thicknessAt(t, epochYears[k]));
     },
     selectBand(k) {
       if (band === k) return;
