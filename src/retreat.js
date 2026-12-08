@@ -8,7 +8,7 @@
 // glacier gets its today's-front label (its retreat figure is lettered on the valley
 // floor by src/focus.js); other glaciers in view show a compact figure. Nothing draws
 // at country scale.
-import { ERA_COLORS, ICE_COLOR } from "./raster.js?v=20261208d";
+import { ERA_COLORS, ICE_COLOR } from "./raster.js?v=20261208m";
 
 const SHOW = new Cesium.DistanceDisplayCondition(0, 95000);
 const NEAR = new Cesium.DistanceDisplayCondition(0, 60000);

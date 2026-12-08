@@ -3,21 +3,22 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>TopoGletscher</title>
+    <title>Ghosts of Ice</title>
     <meta name="description" content="Swiss glacier retreat 1850–2023 on 3D terrain — GLAMOS inventories, length change, mass balance and volume change." />
     <script src="https://cesium.com/downloads/cesiumjs/releases/1.125/Build/Cesium/Cesium.js"></script>
     <link href="https://cesium.com/downloads/cesiumjs/releases/1.125/Build/Cesium/Widgets/widgets.css" rel="stylesheet" />
     <link rel="preload" href="./public/fonts/MonumentGrotesk-Regular.ttf" as="font" type="font/ttf" crossorigin />
     <link rel="preload" href="./public/fonts/MonumentGrotesk-Bold.ttf" as="font" type="font/ttf" crossorigin />
     <link rel="preload" href="./public/fonts/MonumentExtended-Ultrabold.otf" as="font" type="font/otf" crossorigin />
-    <link rel="stylesheet" href="styles.css?v=20261208d" />
+    <link rel="stylesheet" href="styles.css?v=20261208m" />
   </head>
   <body>
     <div id="cesiumContainer"></div>
     <div class="vignette" aria-hidden="true"></div>
 
     <!-- Title: typography floating over the scene -->
-    
+    <header class="title">
+    </header>
 
     <!-- Kinetic readout, driven by the timeline -->
     <section class="readout" aria-live="polite">
@@ -51,12 +52,8 @@
           />
         </label>
         <ul id="glacierSuggest" class="places-suggest" role="listbox" hidden></ul>
-        <button type="button" id="orbit" class="orbit-btn" aria-pressed="false" aria-label="Orbit around the glacier" title="Orbit (O)">
-          <svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
-            <ellipse cx="12" cy="13" rx="9" ry="4.2"/>
-            <path d="M12 4.5 L15 9.5 H9 Z" fill="currentColor" stroke="none"/>
-            <path d="M18.6 10.4 L21 13 L17.8 13.6"/>
-          </svg>
+        <button type="button" id="orbit" class="orbit-btn" aria-pressed="false" aria-label="Turn the view: click to turn, hold to keep turning, keep holding to lock a continuous orbit" title="Click: turn · Hold: keep turning · Keep holding until the ring closes: keep orbiting · Click again: stop (O)">
+          <svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true" style="transform: scaleX(-1)"><path d="M8 7 A8 8 0 1 1 5.5 14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><path d="M4 4 L8 7.5 L4 10.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" transform="rotate(-20 6 7)"/></svg>
         </button>
       </div>
       <div class="places-tags" role="group" aria-label="Suggested glaciers">
@@ -68,7 +65,7 @@
         <button type="button" class="place-tag" data-view="plainemorte" aria-pressed="false">Plaine Morte</button>
       </div>
     </nav>
-    <p class="hint" id="hint">Search a glacier · click the ice to see what it lost · click a green band to jump to its year · double-click to fly in · <kbd>O</kbd> to orbit</p>
+    <p class="hint" id="hint">Scroll to zoom · drag to move · <b>right-drag or Shift+drag to turn &amp; tilt</b> · click an orange band to jump to its year · <kbd>?</kbd> all controls</p>
 
     <!-- Map layers: icon button, bottom right above the timeline -->
     <div class="controls">
@@ -80,6 +77,24 @@
           <button type="button" class="chip on" data-layer="thinning"><i class="sw sw-wall"></i>Ice thickness</button>
           <button type="button" class="chip" data-layer="details"><i class="sw sw-label">i</i>Data details</button>
         </div>
+      </div>
+      <div class="nav-keys" id="navKeys" hidden>
+        <b>Explore in 3D</b>
+        <dl>
+          <dt>Scroll · pinch</dt><dd>zoom</dd>
+          <dt>Drag</dt><dd>move</dd>
+          <dt>Right-drag · Shift+drag</dt><dd>turn &amp; tilt</dd>
+          <dt>Shift+scroll · side swipe</dt><dd>turn</dd>
+          <dt>Turn button (search bar)</dt><dd>click: turn · hold: keep turning · hold until the ring closes: keep orbiting · click: stop</dd>
+          <dt>W A S D · arrows</dt><dd>move</dd>
+          <dt>Q E</dt><dd>turn</dd>
+          <dt>R F</dt><dd>tilt</dd>
+          <dt>+ −</dt><dd>zoom</dd>
+          <dt>N</dt><dd>face north</dd>
+          <dt>T</dt><dd>map view ↔ 3D</dd>
+          <dt>O</dt><dd>orbit</dd>
+          <dt>Double-click</dt><dd>fly in</dd>
+        </dl>
       </div>
       <button type="button" id="panelToggle" class="panel-toggle" aria-label="Map layers" title="Map layers" aria-expanded="false" aria-controls="panel">
         <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M12 3 L22 8 L12 13 L2 8 Z M2 12 L12 17 L22 12 M2 16 L12 21 L22 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>
@@ -113,6 +128,6 @@
       <p>Thawing the Alps…</p>
     </div>
 
-    <script src="app.js?v=20261208d" type="module"></script>
+    <script src="app.js?v=20261208m" type="module"></script>
   </body>
 </html>

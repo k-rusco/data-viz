@@ -1,12 +1,12 @@
 /* global Cesium */
-import { SWISS_RECT_DEG, addRetreatLayers, ERA_COLORS, ICE_OPACITY } from "./src/raster.js?v=20261208d";
-import { addRetreat } from "./src/retreat.js?v=20261208d";
-import { createFocus } from "./src/focus.js?v=20261208d";
-import { createLandText } from "./src/landtext.js?v=20261208d";
-import { Timeline } from "./src/timeline.js?v=20261208d";
-import { VIEWS, setView, viewKeyForSgi } from "./src/views.js?v=20261208d";
-import { CameraDirector } from "./src/camera.js?v=20261208d";
-import { displayName } from "./src/names.js?v=20261208d";
+import { SWISS_RECT_DEG, addRetreatLayers, ERA_COLORS, ICE_OPACITY } from "./src/raster.js?v=20261208m";
+import { addRetreat } from "./src/retreat.js?v=20261208m";
+import { createFocus } from "./src/focus.js?v=20261208m";
+import { createLandText } from "./src/landtext.js?v=20261208m";
+import { Timeline } from "./src/timeline.js?v=20261208m";
+import { VIEWS, setView, viewKeyForSgi } from "./src/views.js?v=20261208m";
+import { CameraDirector } from "./src/camera.js?v=20261208m";
+import { displayName } from "./src/names.js?v=20261208m";
 
 const EPOCH_YEARS = [1850, 1931, 1973, 2010, 2016, 2023];
 const FOCUS_MAX_HEIGHT = 75000; // above this the view is regional/national: no single-glacier focus
@@ -292,7 +292,85 @@ async function main() {
     glaciers: magnetTargets,
     onOrbitChange: (onOrbit) => orbitBtn.setAttribute("aria-pressed", String(onOrbit)),
   });
-  orbitBtn.addEventListener("click", () => director.toggleOrbit());
+
+
+  // ---------- the turn button (search bar) ----------
+  //  click            → turn one step
+  //  hold             → keep turning while held; a ring fills around the button
+  //  hold until the ring closes (≈1.5 s) → the turn locks into a continuous orbit
+  //                     (button lit, icon spinning); let go and it keeps going
+  //  click while locked → stop
+  // Every outcome is a different LENGTH of one press, shown as it happens, so a click
+  // can never be mistaken for a lock.
+  {
+    const HOLD_START = 280; // ms before a press counts as a hold
+    const LOCK_AFTER = 1500; // ms of holding that locks the orbit
+    let press = null;
+    const setRing = (p) => orbitBtn.style.setProperty("--hold", p.toFixed(3));
+    const endPress = () => {
+      if (!press) return;
+      clearInterval(press.turn);
+      cancelAnimationFrame(press.raf);
+      press = null;
+      orbitBtn.classList.remove("holding");
+      setRing(0);
+    };
+    orbitBtn.addEventListener("pointerdown", (e) => {
+      e.preventDefault();
+      endPress();
+      if (director.orbitOn) {
+        director.toggleOrbit(false);
+        return;
+      }
+      director.turn(15);
+      const t0 = performance.now();
+      press = { turn: 0, raf: 0 };
+      const step = (now) => {
+        if (!press) return;
+        const held = now - t0;
+        if (held >= HOLD_START) {
+          if (!press.turn) {
+            orbitBtn.classList.add("holding");
+            press.turn = setInterval(() => director.turn(1.4), 16);
+          }
+          const p = Math.min(1, (held - HOLD_START) / (LOCK_AFTER - HOLD_START));
+          setRing(p);
+          if (p >= 1) {
+            endPress();
+            director.toggleOrbit(true);
+            orbitBtn.classList.add("locked-now"); // a short pulse: it caught
+            setTimeout(() => orbitBtn.classList.remove("locked-now"), 450);
+            return;
+          }
+        }
+        press.raf = requestAnimationFrame(step);
+      };
+      press.raf = requestAnimationFrame(step);
+    });
+    for (const ev of ["pointerup", "pointerleave", "pointercancel"]) orbitBtn.addEventListener(ev, endPress);
+    orbitBtn.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" || e.key === " ") {
+        e.preventDefault();
+        if (director.orbitOn) director.toggleOrbit(false);
+        else director.turn(15);
+      }
+    });
+  }
+
+  {
+    // all controls: a small card (the ? key)
+    const keys = document.getElementById("navKeys");
+    const showKeys = (on) => (keys.hidden = !on);
+    window.addEventListener("keydown", (e) => {
+      const t = e.target;
+      if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA")) return;
+      if (e.key === "?") showKeys(keys.hidden);
+      else if (e.key === "Escape") showKeys(false);
+    });
+    document.addEventListener("pointerdown", (e) => {
+      if (!keys.hidden && !keys.contains(e.target)) showKeys(false);
+    });
+  }
   // Cesium's default double-click tracks entities; replace it with "fly into this glacier"
   viewer.cesiumWidget.screenSpaceEventHandler.removeInputAction(Cesium.ScreenSpaceEventType.LEFT_DOUBLE_CLICK);
 

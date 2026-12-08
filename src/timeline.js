@@ -1,6 +1,6 @@
 // Timeline rail: annual mass-balance "melt stripes", era legend bands, epoch ticks,
 // a draggable cursor, play/pause, and the kinetic readout above it.
-import { ERA_COLORS } from "./raster.js?v=20261208d";
+import { ERA_COLORS } from "./raster.js?v=20261208m";
 
 export const T0 = 1850;
 export const T1 = 2026;

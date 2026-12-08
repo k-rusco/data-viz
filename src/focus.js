@@ -12,8 +12,8 @@
 //      in each era's patch: "MELTED 1850–1931", so the map is its own legend
 //
 // Everything else stays context (no labels, no walls), so the scene never clutters.
-import { ICE_COLOR, ICE_GLOW, ERA_COLORS } from "./raster.js?v=20261208d";
-import { createMiniModel } from "./minimodel.js?v=20261208d";
+import { ICE_COLOR, ICE_GLOW, ERA_COLORS } from "./raster.js?v=20261208m";
+import { createMiniModel } from "./minimodel.js?v=20261208m";
 
 const RISE_MS = 1500;
 // The wall marks the selected glacier's ice edge (a selection outline). Its height is the

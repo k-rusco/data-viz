@@ -12,11 +12,18 @@
 //  • Cinematic flights to a glacier, ending with a slow reveal sweep + dolly-in.
 //  • Orbit: a slow 360° rotation around the glacier (or whatever is at screen centre).
 //    Wheel zoom keeps working during an orbit, aimed at the orbit centre.
+//  • Turn & tilt (the 3D part): right-drag, middle-drag, Shift+drag or Ctrl+drag turns
+//    and tilts around the point at the screen centre (Cesium's own handler); Shift+wheel or
+//    a sideways two-finger swipe turns; the compass widget and the keyboard (Q/E turn,
+//    R/F tilt, W/A/S/D or arrows move, +/− zoom, N north, T top-down ↔ 3D) feed a
+//    "pending turn/tilt" that is eased out like the glide zoom. Tilt is kept between
+//    looking straight down and just above the horizon, and never below the terrain.
+//    Once the user tilts by hand, zooming stops changing the tilt (their angle is kept).
 //
 // All motion is rigid camera rotation/scaling about a world point, applied in preRender,
 // so it composes with Cesium's own controls instead of fighting them.
 
-import { VIEWS } from "./views.js?v=20261208d";
+import { VIEWS } from "./views.js?v=20261208m";
 
 const { Cartesian2, Cartesian3, Matrix3, Matrix4, Quaternion, Cartographic, HeadingPitchRange, Ellipsoid } = Cesium;
 const toRad = Cesium.Math.toRadians;
@@ -35,7 +42,14 @@ const PITCH_HIGH = -64; // pitch at country scale (deg)
 const H_LOW = 12000;
 const H_HIGH = 260000;
 const MAGNET_STRENGTH = 0.9;
-const ORBIT_PERIOD = 75; // seconds per revolution
+const ORBIT_PERIOD = 40; // seconds per revolution
+const SPIN_SMOOTH = 9; // turn/tilt glide (higher = snappier)
+const PITCH_MIN = toRad(-89.5); // straight down
+const PITCH_MAX = toRad(-6); // just above the horizon
+const KEY_TURN = toRad(75); // rad/s while Q/E (or Shift+←/→) is held
+const KEY_TILT = toRad(45); // rad/s while R/F (or Shift+↑/↓) is held
+const KEY_PAN = 0.9; // × height above ground, per second
+const CLEARANCE = 120; // metres the camera keeps above the terrain when tilting
 
 const s1 = new Cartesian3();
 const s2 = new Cartesian3();
@@ -97,9 +111,30 @@ export class CameraDirector {
     this.orbitOn = false; // the user's orbit mode (survives flights)
     this.flying = false;
 
+    // turn/tilt state (compass, keyboard, Shift+wheel)
+    this.spin = { h: 0, p: 0, pivot: null, at: 0 };
+    this.keys = new Set();
+    this.panV = new Cartesian3();
+    this.userTilted = false; // after a manual tilt, zooming keeps the user's angle
+    this.onHeading = () => {};
+
     const ctrl = this.scene.screenSpaceCameraController;
-    // wheel zoom is ours; right-drag and pinch stay with Cesium
-    ctrl.zoomEventTypes = [Cesium.CameraEventType.RIGHT_DRAG, Cesium.CameraEventType.PINCH];
+    const T = Cesium.CameraEventType;
+    const K = Cesium.KeyboardEventModifier;
+    // wheel zoom is ours; pinch zooms; left-drag pans; turning and tilting has every common
+    // gesture: right-drag, middle-drag, Shift+drag, Ctrl+drag, two-finger twist/tilt
+    ctrl.zoomEventTypes = [T.PINCH];
+    ctrl.tiltEventTypes = [T.RIGHT_DRAG, T.MIDDLE_DRAG, T.PINCH, { eventType: T.LEFT_DRAG, modifier: K.SHIFT }, { eventType: T.LEFT_DRAG, modifier: K.CTRL }];
+    ctrl.lookEventTypes = undefined; // (Shift+drag used to "look around" from a fixed spot)
+    // a drag tilts no further than the buttons and keys do: just above the horizon
+    ctrl.maximumTiltAngle = Math.PI / 2 + PITCH_MAX;
+    this.canvas.addEventListener("contextmenu", (e) => e.preventDefault());
+    this.canvas.addEventListener("pointerdown", (e) => {
+      if (e.button === 1 || e.button === 2 || e.shiftKey || e.ctrlKey) this.userTilted = true;
+    });
+    window.addEventListener("keydown", (e) => this.#onKey(e, true));
+    window.addEventListener("keyup", (e) => this.#onKey(e, false));
+    window.addEventListener("blur", () => this.keys.clear());
     ctrl.inertiaSpin = 0.93;
     ctrl.inertiaTranslate = 0.93;
     ctrl.inertiaZoom = 0.85;
@@ -155,6 +190,44 @@ export class CameraDirector {
     this.pending = clamp(this.pending + amount, -3, 3);
   }
 
+  /** turn by `deg` degrees (positive = clockwise, like a compass), eased */
+  turn(deg) {
+    this.#takeOver();
+    this.spin.h += toRad(deg);
+  }
+
+  /** tilt by `deg` degrees (positive = towards the horizon), eased */
+  tilt(deg) {
+    this.#takeOver();
+    this.userTilted = true;
+    this.spin.p += toRad(deg);
+  }
+
+  /** zoom in (positive) or out by `amount`, towards the screen centre, eased */
+  zoomBy(amount) {
+    this.#takeOver();
+    this.anchor = this.#pickGround(this.#screenCenter());
+    this.anchorPx = null;
+    this.magnet = null;
+    this.pending = clamp(this.pending + amount, -3, 3);
+  }
+
+  /** turn to face north */
+  north() {
+    this.#takeOver();
+    let h = this.camera.heading % (2 * Math.PI);
+    if (h > Math.PI) h -= 2 * Math.PI;
+    this.spin.h = -h;
+  }
+
+  /** switch between a map view (straight down) and the 3D view (oblique) */
+  toggleTopDown() {
+    this.#takeOver();
+    this.userTilted = true;
+    const want = this.camera.pitch > toRad(-70) ? PITCH_MIN : toRad(-32);
+    this.spin.p = want - this.camera.pitch;
+  }
+
   toggleOrbit(force) {
     const on = force ?? !this.orbitOn;
     if (on === this.orbitOn) return;
@@ -188,6 +261,37 @@ export class CameraDirector {
     this.settle = null;
   }
 
+  /** a turn/tilt/move from a button or key: stop anything automatic (flight, sweep, orbit) */
+  #takeOver() {
+    this.#interruptAuto();
+    this.orbit = null;
+    if (this.orbitOn) {
+      this.orbitOn = false;
+      this.onOrbitChange(false);
+    }
+  }
+
+  #onKey(e, down) {
+    const t = e.target;
+    if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.isContentEditable)) return;
+    if (t?.closest?.('[role="slider"]')) return; // the timeline uses the arrows itself
+    if (e.metaKey || e.ctrlKey || e.altKey) return;
+    const k = e.key.length === 1 ? e.key.toLowerCase() : e.key;
+    const held = ["q", "e", "r", "f", "w", "a", "s", "d", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "+", "=", "-", "_"];
+    if (held.includes(k)) {
+      if (down) {
+        if (!this.keys.has(k)) this.#takeOver();
+        this.keys.add(k);
+        this.shiftKeys = e.shiftKey;
+      } else this.keys.delete(k);
+      if (k.startsWith("Arrow")) e.preventDefault(); // no page scrolling
+      return;
+    }
+    if (!down || e.repeat) return;
+    if (k === "n") this.north();
+    else if (k === "t") this.toggleTopDown();
+  }
+
   #onUserGrab() {
     // a deliberate drag takes over: stop everything automatic, immediately
     this.#interruptAuto();
@@ -206,6 +310,8 @@ export class CameraDirector {
     this.pending = 0;
     this.magnet = null;
     this.orbit = null;
+    this.spin.h = this.spin.p = 0;
+    this.userTilted = false; // a flight sets a fresh, designed angle
     if (sweep === 0) dolly = 1;
 
     const dist = Cartesian3.distance(cam.positionWC, target);
@@ -262,7 +368,19 @@ export class CameraDirector {
     }
     this.settle = null;
 
-    let dy = e.deltaY * (e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? 400 : 1);
+    const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? 400 : 1;
+    // Shift+wheel, or a sideways two-finger swipe on a trackpad: turn instead of zoom
+    const dxs = (e.shiftKey && !e.deltaX ? e.deltaY : e.deltaX) * unit;
+    if (!e.ctrlKey && (e.shiftKey || Math.abs(e.deltaX) > Math.abs(e.deltaY) * 1.5)) {
+      this.orbit = null;
+      if (this.orbitOn) {
+        this.orbitOn = false;
+        this.onOrbitChange(false);
+      }
+      this.spin.h += clamp(dxs, -120, 120) * toRad(0.18);
+      return;
+    }
+    let dy = e.deltaY * unit;
     if (e.ctrlKey) dy *= 3; // trackpad pinch arrives as small ctrl+wheel deltas
     const amount = clamp(-dy * ZOOM_PER_PIXEL, -0.6, 0.6);
     if (!amount) return;
@@ -292,6 +410,45 @@ export class CameraDirector {
     }
     this.lastWheel = now;
     this.pending = clamp(this.pending + amount, -3, 3);
+  }
+
+  /** W/A/S/D or arrows: glide over the ground, faster when higher up */
+  #movePan(dt) {
+    const cam = this.camera;
+    const K = this.keys;
+    let fx = 0;
+    let fy = 0;
+    if (!this.shiftKeys || !K.size) {
+      if (K.has("w") || K.has("ArrowUp")) fy += 1;
+      if (K.has("s") || K.has("ArrowDown")) fy -= 1;
+      if (K.has("d") || K.has("ArrowRight")) fx += 1;
+      if (K.has("a") || K.has("ArrowLeft")) fx -= 1;
+    } else {
+      if (K.has("w")) fy += 1;
+      if (K.has("s")) fy -= 1;
+      if (K.has("d")) fx += 1;
+      if (K.has("a")) fx -= 1;
+    }
+    const up = Ellipsoid.WGS84.geodeticSurfaceNormal(cam.positionWC, s3);
+    // forward along the ground: the view direction (or, looking straight down, the
+    // screen's up) with its vertical part removed
+    const fwd = Cartesian3.clone(Math.abs(Cartesian3.dot(cam.directionWC, up)) > 0.97 ? cam.upWC : cam.directionWC, s1);
+    Cartesian3.subtract(fwd, Cartesian3.multiplyByScalar(up, Cartesian3.dot(fwd, up), s4), fwd);
+    Cartesian3.normalize(fwd, fwd);
+    const right = Cartesian3.cross(fwd, up, s2);
+    const c = cam.positionCartographic;
+    const ground = this.scene.globe.getHeight(c) ?? 0;
+    const speed = KEY_PAN * Math.max(400, c.height - ground);
+    const want = new Cartesian3();
+    Cartesian3.multiplyByScalar(fwd, fy * speed, want);
+    Cartesian3.add(want, Cartesian3.multiplyByScalar(right, fx * speed, s4), want);
+    // ease in and out of the movement
+    Cartesian3.lerp(this.panV, want, 1 - Math.exp(-dt * 8), this.panV);
+    if (Cartesian3.magnitude(this.panV) < 0.5) {
+      this.panV = new Cartesian3();
+      return;
+    }
+    Cartesian3.add(cam.position, Cartesian3.multiplyByScalar(this.panV, dt, s4), cam.position);
   }
 
   /** The glacier the cursor is "aiming at", if any, with a pull weight 0–1. */
@@ -347,6 +504,56 @@ export class CameraDirector {
   #tick(now, dt) {
     const cam = this.camera;
 
+    // ---- held keys: turn, tilt, zoom, move
+    if (this.keys.size) {
+      const K = this.keys;
+      const sh = this.shiftKeys;
+      const has = (...ks) => ks.some((k) => K.has(k));
+      if (has("q") || (sh && has("ArrowLeft"))) this.spin.h -= KEY_TURN * dt;
+      if (has("e") || (sh && has("ArrowRight"))) this.spin.h += KEY_TURN * dt;
+      if (has("r") || (sh && has("ArrowUp"))) (this.spin.p += KEY_TILT * dt), (this.userTilted = true);
+      if (has("f") || (sh && has("ArrowDown"))) (this.spin.p -= KEY_TILT * dt), (this.userTilted = true);
+      if (has("+", "=") || has("-", "_")) {
+        if (!this.anchor || this.anchorPx) {
+          this.anchor = this.#pickGround(this.#screenCenter());
+          this.anchorPx = null;
+        }
+        this.magnet = null;
+        this.pending = clamp(this.pending + (has("+", "=") ? 1 : -1) * 1.8 * dt, -3, 3);
+      }
+    }
+    this.#movePan(dt);
+
+    // ---- eased turn/tilt around the point at the screen centre
+    if (Math.abs(this.spin.h) > 1e-5 || Math.abs(this.spin.p) > 1e-5) {
+      const sp = this.spin;
+      if (!sp.pivot || now - sp.at > 350) sp.pivot = this.#pickGround(this.#screenCenter());
+      sp.at = now;
+      const f = 1 - Math.exp(-dt * SPIN_SMOOTH);
+      const dh = sp.h * f;
+      let dp = sp.p * f;
+      sp.h -= dh;
+      sp.p -= dp;
+      if (sp.pivot) {
+        rotateAround(cam, sp.pivot, Ellipsoid.WGS84.geodeticSurfaceNormal(sp.pivot, s3), -dh);
+        const p0 = cam.pitch;
+        const p1 = clamp(p0 + dp, PITCH_MIN, PITCH_MAX);
+        dp = p1 - p0;
+        if (Math.abs(dp) > 1e-7) {
+          rotateAround(cam, sp.pivot, Cartesian3.clone(cam.right, s2), dp);
+          // never tilt into the mountains: undo a step that takes the camera below them
+          const c = cam.positionCartographic;
+          const g = this.scene.globe.getHeight(c);
+          if (g !== undefined && c.height < g + CLEARANCE) {
+            rotateAround(cam, sp.pivot, Cartesian3.clone(cam.right, s2), -dp);
+            sp.p = 0;
+          }
+        }
+        if ((p1 === PITCH_MIN && sp.p < 0) || (p1 === PITCH_MAX && sp.p > 0)) sp.p = 0;
+      } else sp.h = sp.p = 0;
+    }
+    this.onHeading(cam.heading, cam.pitch);
+
     // ---- glide zoom
     if (Math.abs(this.pending) > 1e-4) {
       const f = 1 - Math.exp(-dt * ZOOM_SMOOTH);
@@ -385,10 +592,11 @@ export class CameraDirector {
           }
         }
 
-        // altitude-aware tilt, only as a side effect of zooming
+        // altitude-aware tilt, only as a side effect of zooming (and not once the user
+        // has chosen an angle by hand)
         const want = targetPitch(cam.positionCartographic.height);
         const cur = cam.pitch;
-        if ((a > 0 && cur < want) || (a < 0 && cur > want)) {
+        if (!this.userTilted && ((a > 0 && cur < want) || (a < 0 && cur > want))) {
           const delta = (want - cur) * Math.min(1, Math.abs(a) * 1.15);
           rotateAround(cam, anchor, Cartesian3.clone(cam.right, s2), delta);
         }

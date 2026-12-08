@@ -41,7 +41,7 @@ class TileIndexService {
       return r.arrayBuffer();
     });
     for (let i = 0; i < n; i++) {
-      const w = new Worker(new URL("./raster-worker.js?v=20261208d", import.meta.url));
+      const w = new Worker(new URL("./raster-worker.js?v=20261208m", import.meta.url));
       w.onmessage = (ev) => {
         const m = ev.data;
         if (m.type === "bandAt") {
