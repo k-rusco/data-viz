@@ -7,7 +7,7 @@ import { Timeline } from "./src/timeline.js?v=20261208u";
 import { VIEWS, setView, viewKeyForSgi } from "./src/views.js?v=20261208p";
 import { CameraDirector } from "./src/camera.js?v=20261208u";
 import { displayName } from "./src/names.js?v=20261208p";
-import { Onboarding } from "./src/story.js?v=20261208v";
+import { Onboarding } from "./src/story.js?v=20261209a";
 
 const EPOCH_YEARS = [1850, 1931, 1973, 2010, 2016, 2023];
 const FOCUS_MAX_HEIGHT = 75000; // above this the view is regional/national: no single-glacier focus

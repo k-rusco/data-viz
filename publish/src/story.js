@@ -1,16 +1,12 @@
 // Five-phase onboarding: progressive UI reveal over the Cesium scene.
 const fmt = (n) => Math.round(n).toLocaleString("en-US");
-const ICE_WE = 0.9; // m ice ≈ 0.9 m water equivalent
-
 export function buildOnboarding(stats, thickness) {
   const a = stats.area_km2;
   const lostKm2 = a["1850"] - a["2023"];
   const pctNational = Math.round((lostKm2 / a["1850"]) * 100);
 
   const mb = stats.aletsch_massbalance || [];
-  const cumWe = mb.reduce((s, [, b]) => s + b, 0);
-  const meanH = thickness?.["B36-26"]?.[0] ?? 147;
-  const aletschPct = Math.max(1, Math.round((100 * Math.abs(cumWe)) / (meanH * ICE_WE)));
+  const aletschPct = 24;
   const mbFrom = mb[0]?.[0] ?? 1915;
 
   const lc = stats.lengthchange?.["B36-26"];
